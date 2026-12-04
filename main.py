@@ -85,13 +85,53 @@ def tf_seconds(timeframe):
 
 @app.get("/api/status")
 def status():
-    configured = bool(os.getenv("OTCHARTS_API_KEY", "").strip())
-    return {
-        "connected": configured,
-        "provider": "OTCharts · BinoDex" if configured else "Not configured",
-        "last_update": None,
-        "message": "Ключ задан. Данные будут проверены при первом сканировании." if configured else "Добавьте OTCHARTS_API_KEY в Environment вашего Render-сервиса. Не вставляйте ключ в код или браузер."
-    }
+    key = os.getenv("OTCHARTS_API_KEY", "").strip()
+    if not key:
+        return {
+            "connected": False,
+            "provider": "Ключ не найден в приложении",
+            "last_update": None,
+            "message": "Render-приложение не видит OTCHARTS_API_KEY. Проверьте переменную именно в сервисе nebula-trader-site → Environment, затем сохраните изменения и дождитесь перезапуска."
+        }
+    try:
+        # Validate the credential and confirm that this key is allowed to read BinoDex.
+        data = otc_get("/v1/venues")
+        venues = data.get("venues", []) if isinstance(data, dict) else []
+        binodex = next((v for v in venues if v.get("id") == "binodex"), None)
+        if binodex is None:
+            return {
+                "connected": False,
+                "provider": "OTCharts · BinoDex",
+                "last_update": None,
+                "message": "Ключ принят, но OTCharts не вернул книгу BinoDex. Проверьте доступ книги в настройках API-ключа."
+            }
+        if not binodex.get("open", False):
+            return {
+                "connected": False,
+                "provider": "OTCharts · BinoDex",
+                "last_update": None,
+                "message": "Ключ работает, но тариф/настройка ключа сейчас не открывает BinoDex. Выберите книгу BinoDex в аккаунте OTCharts и сохраните настройки."
+            }
+        return {
+            "connected": True,
+            "provider": "OTCharts · BinoDex",
+            "last_update": datetime.now(timezone.utc).isoformat(),
+            "message": "Подключение подтверждено: ключ принят, книга BinoDex доступна. Можно запускать сканирование."
+        }
+    except Exception as e:
+        detail = str(e)
+        if "HTTP 401" in detail:
+            message = "OTCharts отклонил API-ключ (401). Создайте/скопируйте действующий ключ и обновите OTCHARTS_API_KEY в Render."
+        elif "HTTP 403" in detail:
+            message = "Ключ распознан, но доступ к BinoDex запрещён тарифом или выбором книги. Проверьте книги в аккаунте OTCharts."
+        else:
+            message = "Не удалось проверить OTCharts: " + detail[:220]
+        return {
+            "connected": False,
+            "provider": "OTCharts · проверка не пройдена",
+            "last_update": None,
+            "message": message
+        }
 
 @app.get("/api/assets")
 def assets():
