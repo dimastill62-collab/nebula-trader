@@ -1,4 +1,4 @@
-import os
+import os, json, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timezone
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -49,7 +49,7 @@ footer{padding:28px 2px;color:#65738a;font-size:10px;display:flex;justify-conten
 </main><script>
 let timeframe='1m';document.querySelectorAll('.tf').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tf').forEach(x=>x.classList.remove('active'));b.classList.add('active');timeframe=b.dataset.tf}));
 async function status(){try{const r=await fetch('/api/status');const d=await r.json();document.getElementById('connection').textContent=d.connected?'Источник подключён':'Ожидает подключения источника';document.getElementById('provider').textContent=d.provider;document.getElementById('feedLabel').textContent=d.connected?'FEED READY':'FEED OFFLINE';document.getElementById('updated').textContent=d.last_update||'—';document.getElementById('scan').disabled=!d.connected;document.getElementById('notice').textContent=d.message}catch(e){document.getElementById('connection').textContent='API недоступен'}}
-document.getElementById('scan').addEventListener('click',async()=>{const n=document.getElementById('notice');n.textContent='Запрашиваем данные…';const r=await fetch('/api/scan?timeframe='+timeframe);const d=await r.json();n.textContent=d.message||'Сканирование завершено';});status();
+document.getElementById('scan').addEventListener('click',async()=>{const n=document.getElementById('notice');n.textContent='Запрашиваем реальные свечи BinoDex…';const r=await fetch('/api/scan?timeframe='+timeframe);const d=await r.json();if(!r.ok){n.textContent=d.message||'Ошибка API';return;}n.innerHTML='<b>Результаты сканирования</b><br>'+d.signals.map(s=>s.symbol+': '+s.signal+' · RSI '+s.rsi+' · '+s.reason).join('<br>');});status();
 </script></body></html>"""
 
 @app.get("/", response_class=HTMLResponse)
@@ -60,25 +60,107 @@ def home():
 def health():
     return {"ok": True, "service": "nebula-trader", "time": datetime.now(timezone.utc).isoformat()}
 
+def otc_get(path, params=None):
+    key = os.getenv("OTCHARTS_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("Не задан секрет OTCHARTS_API_KEY в Render.")
+    query = "?" + urllib.parse.urlencode(params or {}) if params else ""
+    req = urllib.request.Request(
+        "https://otcharts.com" + path + query,
+        headers={"Authorization": "Bearer " + key, "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=18) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")[:400]
+        raise RuntimeError("OTCharts API вернул HTTP " + str(e.code) + ": " + detail)
+
+def tf_seconds(timeframe):
+    allowed = {"30s": 30, "1m": 60, "5m": 300, "15m": 900}
+    if timeframe not in allowed:
+        raise ValueError("Недопустимый таймфрейм.")
+    return allowed[timeframe]
+
 @app.get("/api/status")
 def status():
-    configured = bool(os.getenv("OTCHARTS_API_KEY") and os.getenv("OTCHARTS_BASE_URL"))
+    configured = bool(os.getenv("OTCHARTS_API_KEY", "").strip())
     return {
-        "connected": False,
-        "provider": "OTCharts configured" if configured else "Not configured",
+        "connected": configured,
+        "provider": "OTCharts · BinoDex" if configured else "Not configured",
         "last_update": None,
-        "message": "Ключ и адрес API сохранены, но интеграция формата котировок ещё требует подтверждения документацией." if configured else "Источник котировок не подключён. Добавьте OTCHARTS_API_KEY и OTCHARTS_BASE_URL после получения официальных параметров API. Сигналы не имитируются."
+        "message": "Ключ задан. Данные будут проверены при первом сканировании." if configured else "Добавьте OTCHARTS_API_KEY в Environment вашего Render-сервиса. Не вставляйте ключ в код или браузер."
     }
 
 @app.get("/api/assets")
 def assets():
-    return {"assets": ASSETS}
+    if not os.getenv("OTCHARTS_API_KEY", "").strip():
+        return {"assets": [], "message": "API key is not configured"}
+    try:
+        data = otc_get("/v1/symbols", {"venue": "binodex"})
+        return {"assets": data.get("symbols", [])[:5], "count": data.get("count")}
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"assets": [], "message": str(e)})
+
+def rsi_value(closes, period=14):
+    if len(closes) <= period:
+        return 50.0
+    gains, losses = [], []
+    for i in range(len(closes)-period, len(closes)):
+        change = closes[i] - closes[i-1]
+        gains.append(max(change, 0))
+        losses.append(max(-change, 0))
+    avg_gain = sum(gains) / period
+    avg_loss = sum(losses) / period
+    if avg_loss == 0:
+        return 100.0 if avg_gain else 50.0
+    return 100 - 100 / (1 + avg_gain / avg_loss)
+
+def ema(values, period):
+    alpha = 2 / (period + 1)
+    result = values[0]
+    for value in values[1:]:
+        result = alpha * value + (1-alpha) * result
+    return result
 
 @app.get("/api/scan")
 def scan(timeframe: str = "1m"):
-    return JSONResponse(status_code=503, content={
-        "ok": False,
-        "timeframe": timeframe,
-        "signals": [],
-        "message": "Сканирование приостановлено: нет подтверждённого потока свежих котировок. Сервис не будет выдавать фиктивные сигналы."
-    })
+    try:
+        seconds = tf_seconds(timeframe)
+        catalogue = otc_get("/v1/symbols", {"venue": "binodex"})
+        symbols = catalogue.get("symbols", [])[:5]
+        if not symbols:
+            raise RuntimeError("Каталог BinoDex не вернул доступных инструментов.")
+        results = []
+        for item in symbols:
+            symbol = item.get("symbol")
+            if not symbol:
+                continue
+            candles_data = otc_get("/v1/candles", {
+                "venue": "binodex", "symbol": symbol, "tf": seconds, "limit": 120
+            })
+            candles = candles_data.get("candles", [])
+            closes = [float(x["close"]) for x in candles if "close" in x]
+            if len(closes) < 30:
+                results.append({"symbol": symbol, "signal": "HOLD", "rsi": "—", "reason": "Недостаточно свечей"})
+                continue
+            fast, slow = ema(closes[-60:], 9), ema(closes[-60:], 21)
+            rsi = rsi_value(closes)
+            if fast > slow and 50 <= rsi <= 68:
+                signal, reason = "BUY", "EMA trend up + RSI confirmation"
+            elif fast < slow and 32 <= rsi <= 50:
+                signal, reason = "SELL", "EMA trend down + RSI confirmation"
+            else:
+                signal, reason = "HOLD", "Нет согласованного подтверждения"
+            results.append({
+                "symbol": symbol, "signal": signal, "rsi": round(rsi, 2),
+                "price": closes[-1], "reason": reason,
+                "candle_time": candles[-1].get("time")
+            })
+        return {"ok": True, "timeframe": timeframe, "signals": results,
+                "message": "Анализ завершён по реальным свечам OTCharts/BinoDex."}
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"ok": False, "signals": [], "message": str(e)})
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"ok": False, "signals": [], "message": str(e)})
