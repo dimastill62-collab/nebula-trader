@@ -262,106 +262,89 @@ def analyze_symbol(symbol, timeframe, seconds):
             "venue": VENUE, "symbol": symbol, "tf": seconds, "limit": 120
         })
     if candle_data.get("open") is False:
-        return {"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—", "reason": "Инструмент закрыт на стороне BinoDex."}
+        return {"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—", "reason": "Инструмент закрыт на стороне источника."}
     candles = candle_data.get("candles", [])
     gaps = candle_data.get("gaps", {}) or {}
     if gaps.get("missingBars", 0) > 0:
         return {"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
-                "reason": "В истории обнаружены пропуски свечей — сетап заблокирован."}
-    if len(candles) < 60:
+                "reason": "В истории обнаружены пропуски свечей — сигнал заблокирован."}
+    if len(candles) < 70:
         return {"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
-                "reason": "Недостаточно истории для устойчивого расчёта индикаторов."}
+                "reason": "Недостаточно истории для строгой проверки."}
     candles = sorted(candles, key=lambda x: int(x.get("time", 0)))
-    # Ignore a forming candle if the provider marks it as such.
     if candles and candles[-1].get("closed") is False:
         candles = candles[:-1]
-    if len(candles) < 60:
+    if len(candles) < 70:
         return {"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
                 "reason": "После исключения незакрытой свечи истории недостаточно."}
     last_time = int(candles[-1].get("time", 0))
     age = int(time.time()) - last_time
     if last_time and age > seconds * 3:
         return {"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
-                "reason": "Последняя свеча устарела; ожидание свежих данных."}
+                "reason": "Последняя свеча устарела; ждём свежие данные."}
+
     closes = [float(c["close"]) for c in candles]
     last = candles[-1]
-    e9, e21, e50 = ema(closes[-60:], 9), ema(closes[-60:], 21), ema(closes[-60:], 50)
+    prev = candles[-2]
+    e9 = ema(closes[-60:], 9)
+    e21 = ema(closes[-60:], 21)
+    e50 = ema(closes[-60:], 50)
+    prev_e21 = ema(closes[-61:-1], 21)
     rsi = rsi_value(closes)
     macd = macd_hist(closes)
     atr = atr_value(candles)
     adx = adx_value(candles)
-    buy, sell, reasons = 0, 0, []
-
-    if e9 > e21 > e50:
-        buy += 1; reasons.append("EMA 9/21/50: восходящий порядок")
-    elif e9 < e21 < e50:
-        sell += 1; reasons.append("EMA 9/21/50: нисходящий порядок")
-    if macd > 0:
-        buy += 1; reasons.append("MACD histogram положительная")
-    elif macd < 0:
-        sell += 1; reasons.append("MACD histogram отрицательная")
-    if 50 < rsi < 68:
-        buy += 1; reasons.append("RSI подтверждает импульс вверх")
-    elif 32 < rsi < 50:
-        sell += 1; reasons.append("RSI подтверждает импульс вниз")
-    if adx >= 15:
-        if e9 > e21: buy += 1
-        elif e9 < e21: sell += 1
-        reasons.append("ADX подтверждает наличие тренда")
-    body = float(last["close"]) - float(last["open"])
-    prev = candles[-2]
-    prev_body = float(prev["close"]) - float(prev["open"])
-    if body > 0 and prev_body > 0:
-        buy += 1; reasons.append("две последние свечи бычьи")
-    elif body < 0 and prev_body < 0:
-        sell += 1; reasons.append("две последние свечи медвежьи")
+    close = float(last["close"])
+    open_price = float(last["open"])
+    prev_close = float(prev["close"])
+    body = close - open_price
+    body_size = abs(body)
+    atr_safe = max(float(atr), 1e-12)
     recent_high = max(float(c["high"]) for c in candles[-11:-1])
     recent_low = min(float(c["low"]) for c in candles[-11:-1])
-    if float(last["close"]) > recent_high:
-        buy += 1; reasons.append("пробой локального максимума")
-    elif float(last["close"]) < recent_low:
-        sell += 1; reasons.append("пробой локального минимума")
+    two_bullish = body > 0 and prev_close > float(prev["open"])
+    two_bearish = body < 0 and prev_close < float(prev["open"])
 
-    # Strict directional gates: a high score alone is not enough.
-    # Require MACD + short-term EMA trend to agree, avoid entering against
-    # the last two candles, and skip stretched RSI readings.
-    two_bullish = body > 0 and prev_body > 0
-    two_bearish = body < 0 and prev_body < 0
-    bullish_trend = e9 > e21
-    bearish_trend = e9 < e21
-    buy_blockers = []
-    sell_blockers = []
-    # Moderate signal mode: keep EMA direction and candle-opposition guards,
-    # but accept MACD disagreement when price action confirms the move.
-    if macd <= 0 and not (two_bullish or float(last["close"]) > recent_high):
-        buy_blockers.append("MACD отрицательный и нет подтверждения свечами/пробоем")
-    if not bullish_trend: buy_blockers.append("EMA-тренд не восходящий")
-    if two_bearish: buy_blockers.append("две последние свечи медвежьи")
-    if rsi >= 75: buy_blockers.append("RSI слишком перегрет для входа вверх")
-    if adx < 15: buy_blockers.append("ADX ниже мягкого порога тренда")
-    if macd >= 0 and not (two_bearish or float(last["close"]) < recent_low):
-        sell_blockers.append("MACD положительный и нет подтверждения свечами/пробоем")
-    if not bearish_trend: sell_blockers.append("EMA-тренд не нисходящий")
-    if two_bullish: sell_blockers.append("две последние свечи бычьи")
-    if rsi <= 25: sell_blockers.append("RSI слишком низкий для входа вниз")
-    if adx < 15: sell_blockers.append("ADX ниже мягкого порога тренда")
+    # Six evidence groups. ADX is counted only as trend strength, not as a second EMA vote.
+    bull_trend = e9 > e21 > e50 and e21 > prev_e21
+    bear_trend = e9 < e21 < e50 and e21 < prev_e21
+    bull_macd = macd > 0
+    bear_macd = macd < 0
+    bull_rsi = 52 <= rsi <= 68
+    bear_rsi = 32 <= rsi <= 48
+    strong_trend = adx >= 20
+    bull_candle = body > 0 and body_size >= 0.10 * atr_safe and close > e9 and not two_bearish
+    bear_candle = body < 0 and body_size >= 0.10 * atr_safe and close < e9 and not two_bullish
+    bull_breakout = close > recent_high
+    bear_breakout = close < recent_low
 
-    signal = "HOLD"
-    score = max(buy, sell)
-    if buy >= 3 and buy - sell >= 1 and not buy_blockers:
-        signal = "BUY"
-    elif sell >= 3 and sell - buy >= 1 and not sell_blockers:
-        signal = "SELL"
-    if signal == "HOLD":
-        explanation = "Сетап отклонён фильтрами. BUY: " + (", ".join(buy_blockers) or "недостаточно голосов") + "; SELL: " + (", ".join(sell_blockers) or "недостаточно голосов") + "."
-    elif signal == "BUY":
-        explanation = "Подтверждения: EMA 9 > EMA 21; нет двух подряд медвежьих свечей; RSI < 75; ADX >= 15; MACD или свечи/пробой подтверждают рост. Доп. признаки: " + ("; ".join(reasons[-3:]) or "нет") + "."
+    buy_checks = [bull_trend, bull_macd, bull_rsi, strong_trend, bull_candle, bull_breakout]
+    sell_checks = [bear_trend, bear_macd, bear_rsi, strong_trend, bear_candle, bear_breakout]
+    buy_score = sum(bool(x) for x in buy_checks)
+    sell_score = sum(bool(x) for x in sell_checks)
+
+    # Five of six independent evidence groups are required. The first five are mandatory;
+    # breakout is the optional sixth confirmation. No "best guess" fallback is emitted.
+    buy_ready = bull_trend and bull_macd and bull_rsi and strong_trend and bull_candle and buy_score >= 5
+    sell_ready = bear_trend and bear_macd and bear_rsi and strong_trend and bear_candle and sell_score >= 5
+    signal = "BUY" if buy_ready and not sell_ready else ("SELL" if sell_ready and not buy_ready else "HOLD")
+    score = buy_score if signal == "BUY" else (sell_score if signal == "SELL" else max(buy_score, sell_score))
+
+    if signal == "BUY":
+        explanation = "Строгое подтверждение: EMA 9>21>50 и рост EMA21; MACD выше нуля; RSI 52–68; ADX≥20; бычья свеча с телом не меньше 0.1 ATR и закрытием выше EMA9."
+        if bull_breakout:
+            explanation += " Есть пробой максимума последних 10 свечей."
+    elif signal == "SELL":
+        explanation = "Строгое подтверждение: EMA 9<21<50 и снижение EMA21; MACD ниже нуля; RSI 32–48; ADX≥20; медвежья свеча с телом не меньше 0.1 ATR и закрытием ниже EMA9."
+        if bear_breakout:
+            explanation += " Есть пробой минимума последних 10 свечей."
     else:
-        explanation = "Подтверждения: EMA 9 < EMA 21; нет двух подряд бычьих свечей; RSI > 25; ADX >= 15; MACD или свечи/пробой подтверждают снижение. Доп. признаки: " + ("; ".join(reasons[-3:]) or "нет") + "."
+        explanation = "Недостаточно независимых подтверждений. Слабый или противоречивый сетап пропущен; дождись следующей закрытой свечи."
+
     return {
         "symbol": symbol, "signal": signal, "score": score,
         "rsi": round(rsi, 2), "adx": round(adx, 2), "atr": round(atr, 6),
-        "price": float(last["close"]), "timeframe": timeframe,
+        "price": close, "timeframe": timeframe,
         "expiry_bars": 1, "reason": explanation,
         "evaluated_at": datetime.now(timezone.utc).isoformat()
     }
@@ -405,7 +388,7 @@ footer{text-align:center;color:#718099;font-size:10px;line-height:1.6;padding:20
 <section class="panel"><div class="label">СКАНЕР РЫНКА</div><div class="stats"><div class="stat"><b id="checked">—</b><span>ПРОВЕРЕНО</span></div><div class="stat"><b id="buys">—</b><span>BUY</span></div><div class="stat"><b id="sells">—</b><span>SELL</span></div></div>
 <button class="primary" id="scan" style="margin-top:14px">СКАНИРОВАТЬ ВСЕ РЫНКИ</button><div class="status" id="scanStatus">Сканирование использует актуальные свечи Deriv.</div><div id="results"></div></section>
 </div>
-<footer>STRONG: 5–6/6 · NORMAL: 4/6 · EARLY: 3/6<br>Уровень отражает число совпавших признаков, а не вероятность выигрыша.<br>NEBULA TRADER · QUANTUM AI</footer>
+<footer>Сигнал выдаётся только при 5–6 независимых подтверждениях из 6<br>Уровень отражает число совпавших признаков, а не вероятность выигрыша.<br>NEBULA TRADER · QUANTUM AI</footer>
 </main>
 <script>
 const tg=window.Telegram&&window.Telegram.WebApp;if(tg){tg.ready();tg.expand();try{tg.setHeaderColor('#080d18');tg.setBackgroundColor('#080d18')}catch(e){}}
@@ -413,7 +396,7 @@ let tf='1m',bars=1;
 document.querySelectorAll('#tf button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tf button').forEach(x=>x.classList.remove('active'));b.classList.add('active');tf=b.dataset.v});
 document.querySelectorAll('#expiry button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#expiry button').forEach(x=>x.classList.remove('active'));b.classList.add('active');bars=Number(b.dataset.v)});
 function esc(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function tier(score){return score>=5?['STRONG','strong']:score===4?['NORMAL','']:['EARLY','early']}
+function tier(score){return score>=5?['STRONG','strong']:['STRICT','']}
 function card(s,expiryText){const t=tier(Number(s.score)||0);return '<div class="signal"><div class="signal-head"><span class="symbol">'+esc(s.symbol)+' <span class="tier '+t[1]+'">'+t[0]+'</span></span><span class="direction '+esc(s.signal)+'">'+(s.signal==='BUY'?'BUY ↑':'SELL ↓')+'</span></div><div class="details">Цена: '+esc(s.price)+'<br>Сила: '+esc(s.score)+'/6 · RSI '+esc(s.rsi)+' · ADX '+esc(s.adx)+(expiryText?'<br>Экспирация: '+esc(expiryText):'')+'<br>'+esc(s.reason)+'</div></div>'}
 async function loadAssets(){const sel=document.getElementById('asset');try{const r=await fetch('/api/miniapp/assets');const d=await r.json();if(!r.ok)throw Error(d.message||'Не удалось получить активы');sel.innerHTML=d.assets.map(x=>'<option value="'+esc(x)+'">'+esc(x)+'</option>').join('');document.getElementById('oneStatus').textContent='Доступно активов: '+d.count}catch(e){sel.innerHTML='<option>Ошибка загрузки</option>';document.getElementById('oneStatus').textContent=e.message}}
 document.getElementById('one').onclick=async()=>{const btn=document.getElementById('one'),status=document.getElementById('oneStatus'),out=document.getElementById('oneResult');btn.disabled=true;out.innerHTML='';status.textContent='Анализирую выбранный инструмент…';try{const q=new URLSearchParams({symbol:document.getElementById('asset').value,timeframe:tf,bars:String(bars)});const r=await fetch('/api/miniapp/signal?'+q);const d=await r.json();if(!r.ok)throw Error(d.message||'Ошибка анализа');status.textContent='Анализ завершён';out.innerHTML=d.signal==='BUY'||d.signal==='SELL'?card(d, d.expiry_bars+' свеч. · '+d.expiry_minutes+' мин'):'<div class="empty">Сейчас нет подтверждённого BUY/SELL. '+esc(d.reason)+'</div>'}catch(e){status.textContent=e.message}finally{btn.disabled=false}};
