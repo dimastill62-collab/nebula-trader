@@ -175,7 +175,7 @@ _duration_cache = {}
 
 
 def parse_contract_duration(value):
-    match = re.fullmatch(r"\\s*(\\d+)\\s*([smhd])\\s*", str(value or "").lower())
+    match = re.fullmatch(r"\s*(\d+)\s*([smhd])\s*", str(value or "").lower())
     if not match:
         raise ValueError("Deriv вернул неизвестный формат длительности: " + str(value))
     amount = int(match.group(1))
