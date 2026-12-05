@@ -103,8 +103,17 @@ def cached_get(path, params=None, ttl=CACHE_SECONDS):
     _cache[cache_key] = (now, value)
     return value
 
+_DERIV_RATE_LOCK = threading.Lock()
+_DERIV_LAST_REQUEST = 0.0
+
 def deriv_request(payload, expected_type, timeout=15):
-    """Read-only request to Deriv's public market-data WebSocket."""
+    """Read-only, gently rate-limited request to Deriv's public market-data WebSocket."""
+    global _DERIV_LAST_REQUEST
+    with _DERIV_RATE_LOCK:
+        wait = 0.28 - (time.monotonic() - _DERIV_LAST_REQUEST)
+        if wait > 0:
+            time.sleep(wait)
+        _DERIV_LAST_REQUEST = time.monotonic()
     ws = websocket.create_connection(DERIV_WS_URL, timeout=timeout)
     try:
         request_id = int(time.time() * 1000) % 2147483647
