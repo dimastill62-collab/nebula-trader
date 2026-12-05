@@ -508,7 +508,7 @@ def format_scan(payload, best_only=False):
     labels = {"BUY": "🟢 BUY ↑", "SELL": "🔴 SELL ↓"}
     if best_only:
         if not candidates:
-            return "🧠 <b>QUANTUM AI · NEBULA TRADER</b>\\n\\nПроверены все доступные Rise/Fall рынки, но подтверждённого BUY/SELL сейчас нет. Не буду угадывать направление."
+            return "🧠 <b>QUANTUM AI · NEBULA TRADER</b>\n\nПроверены все доступные Rise/Fall рынки, но подтверждённого BUY/SELL сейчас нет. Не буду угадывать направление."
         candidates = sorted(candidates, key=lambda x: (x.get("score", 0), x.get("adx", 0)), reverse=True)[:1]
     signals = candidates
     lines = ["🧠 <b>NEBULA TRADER · QUANTUM AI</b>",
@@ -516,7 +516,7 @@ def format_scan(payload, best_only=False):
              "🔍 Проверено рынков Rise/Fall: <b>" + str(payload["count"]) + "</b>",
              "🎯 Подтверждённых сигналов: <b>" + str(len(candidates)) + "</b>", ""]
     if not signals:
-        return "\\n".join(lines + ["Сейчас нет подтверждённых BUY/SELL. Все рынки проверены; слабые сетапы скрыты, чтобы не выдавать случайное направление."])
+        return "\n".join(lines + ["Сейчас нет подтверждённых BUY/SELL. Все рынки проверены; слабые сетапы скрыты, чтобы не выдавать случайное направление."])
     for s in signals:
         lines.append("<b>" + escape(str(s.get("symbol", "—"))) + "</b>  " + labels.get(s.get("signal"), "—"))
         if s.get("price") is not None:
@@ -526,7 +526,7 @@ def format_scan(payload, best_only=False):
         lines.append(escape(str(s.get("reason", ""))))
         lines.append("")
     lines.append("⚠️ Сила сетапа — не вероятность выигрыша. Это аналитика, не гарантия результата. Автосделок нет.")
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 async def process_telegram_update(update):
     try:
