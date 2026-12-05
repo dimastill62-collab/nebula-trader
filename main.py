@@ -350,8 +350,10 @@ def analyze_symbol(symbol, timeframe, seconds):
         signal = "SELL"
     if signal == "HOLD":
         explanation = "Сетап отклонён фильтрами. BUY: " + (", ".join(buy_blockers) or "недостаточно голосов") + "; SELL: " + (", ".join(sell_blockers) or "недостаточно голосов") + "."
+    elif signal == "BUY":
+        explanation = "Подтверждения: MACD histogram > 0; EMA 9 > EMA 21; нет двух подряд медвежьих свечей; RSI < 70; ADX >= 18. Доп. признаки: " + ("; ".join(reasons[-3:]) or "нет") + "."
     else:
-        explanation = "; ".join(reasons[-4:]) + ". Строгие фильтры пройдены."
+        explanation = "Подтверждения: MACD histogram < 0; EMA 9 < EMA 21; нет двух подряд бычьих свечей; RSI > 30; ADX >= 18. Доп. признаки: " + ("; ".join(reasons[-3:]) or "нет") + "."
     return {
         "symbol": symbol, "signal": signal, "score": score,
         "rsi": round(rsi, 2), "adx": round(adx, 2), "atr": round(atr, 6),
