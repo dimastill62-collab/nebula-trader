@@ -511,7 +511,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=5000):
             duration: {
                 "seconds": duration, "label": format_contract_duration(duration),
                 "signals": 0, "wins": 0, "losses": 0, "draws": 0,
-                "accuracy": None, "max_losing_streak": 0,
+                "assets_supported": 0, "accuracy": None, "max_losing_streak": 0,
                 "by_direction": {
                     "BUY": {"wins": 0, "losses": 0, "draws": 0},
                     "SELL": {"wins": 0, "losses": 0, "draws": 0}
@@ -532,6 +532,11 @@ def run_mass_duration_backtest(max_assets=0, tick_count=5000):
                 _duration_backtest_state["assets_done"] += 1
                 continue
             try:
+                supported_info = deriv_rise_fall_durations(symbol)
+                supported_durations = {x["seconds"] for x in supported_info.get("durations", [])}
+                for duration in supported_durations:
+                    if duration in stats:
+                        stats[duration]["assets_supported"] += 1
                 ticks = deriv_tick_history(symbol, tick_count)
                 candles = candles_from_ticks(ticks, 60)
                 tick_times = [x[0] for x in ticks]
@@ -551,6 +556,8 @@ def run_mass_duration_backtest(max_assets=0, tick_count=5000):
                     entry_price = tick_prices[entry_idx]
                     direction = signal["signal"]
                     for duration in _DURATION_PRESETS:
+                        if duration not in supported_durations:
+                            continue
                         exit_idx = bisect.bisect_left(tick_times, entry_time + duration)
                         if exit_idx >= len(tick_times):
                             continue
@@ -706,17 +713,17 @@ progress{width:100%;height:13px;accent-color:#5ce1f2}.grid{display:grid;grid-tem
 table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:10px;border-bottom:1px solid #24334a}
 @media(max-width:650px){.grid{grid-template-columns:repeat(2,1fr)}}
 </style><main><h1>NEBULA TRADER · RISE/FALL MASS BACKTEST</h1>
-<p class="muted">Один и тот же сигнал на закрытии минутной свечи оценивается по тикам через 15, 30, 45, 60, 90, 120, 180, 240 и 300 секунд. Это Deriv Synthetic, не BinoDex OTC.</p>
+<p class="muted">Один и тот же сигнал на закрытии минутной свечи оценивается по тикам через 15, 30, 45, 60, 90, 120, 180, 240 и 300 секунд. Для каждого актива учитываются только сроки в его границах Rise/Fall по contracts_for. Это Deriv Synthetic, не BinoDex OTC.</p>
 <div class="panel"><div id="state">Готов к запуску</div><progress id="progress" max="100" value="0"></progress><p class="muted" id="detail">Тест использует до 5 000 последних тиков на актив.</p><button id="start">ЗАПУСТИТЬ МАССОВЫЙ БЭКТЕСТ</button></div>
 <div class="grid"><div class="stat">Активы<b id="assets">0/0</b></div><div class="stat">Ошибки<b id="errors">0</b></div><div class="stat">Источник<b>Deriv ticks</b></div><div class="stat">Сроки<b>9</b></div></div>
-<div class="panel"><h3>Результаты по экспирации</h3><div style="overflow:auto"><table><thead><tr><th>Экспирация</th><th>Сигналы</th><th>W</th><th>L</th><th>D</th><th>Точность</th><th>BUY W/L</th><th>SELL W/L</th><th>Макс. серия L</th></tr></thead><tbody id="rows"></tbody></table></div></div>
+<div class="panel"><h3>Результаты по экспирации</h3><div style="overflow:auto"><table><thead><tr><th>Экспирация</th><th>Поддерживают активы</th><th>Сигналы</th><th>W</th><th>L</th><th>D</th><th>Точность</th><th>BUY W/L</th><th>SELL W/L</th><th>Макс. серия L</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <p class="muted">Вход — первый доступный тик после закрытия сигнальной минутной свечи; выход — первый тик на/после срока экспирации. Ничьи не входят в точность. Ограничение истории тиков может дать меньше наблюдений на некоторых активах. Результат не является прогнозом доходности.</p></main>
 <script>
 const $=id=>document.getElementById(id);
 function render(d){const pct=d.assets_total?Math.round(d.assets_done/d.assets_total*100):0;
 $('state').textContent=d.status==='completed'?'БЭКТЕСТ ЗАВЕРШЁН':d.status==='failed'?'БЭКТЕСТ ОСТАНОВЛЕН':d.status==='running'?'ИДЁТ МАССОВЫЙ БЭКТЕСТ':'ОЖИДАНИЕ';
 $('progress').value=pct;$('detail').textContent=(d.message||'')+' · '+pct+'%';$('assets').textContent=d.assets_done+'/'+d.assets_total;$('errors').textContent=d.errors||0;
-$('rows').innerHTML=(d.durations||[]).map(x=>{const b=x.by_direction||{},buy=b.BUY||{},sell=b.SELL||{};return '<tr><td>'+x.label+'</td><td>'+x.signals+'</td><td>'+x.wins+'</td><td>'+x.losses+'</td><td>'+x.draws+'</td><td>'+(x.accuracy===null?'—':x.accuracy+'%')+'</td><td>'+buy.wins+'/'+buy.losses+'</td><td>'+sell.wins+'/'+sell.losses+'</td><td>'+x.max_losing_streak+'</td></tr>'}).join('')}
+$('rows').innerHTML=(d.durations||[]).map(x=>{const b=x.by_direction||{},buy=b.BUY||{},sell=b.SELL||{};return '<tr><td>'+x.label+'</td><td>'+x.assets_supported+'</td><td>'+x.signals+'</td><td>'+x.wins+'</td><td>'+x.losses+'</td><td>'+x.draws+'</td><td>'+(x.accuracy===null?'—':x.accuracy+'%')+'</td><td>'+buy.wins+'/'+buy.losses+'</td><td>'+sell.wins+'/'+sell.losses+'</td><td>'+x.max_losing_streak+'</td></tr>'}).join('')}
 async function poll(){try{const r=await fetch('/api/backtest/durations/status');const d=await r.json();render(d);if(d.status==='running'||d.status==='starting')setTimeout(poll,5000)}catch(e){$('detail').textContent=e.message;setTimeout(poll,8000)}}
 async function startRun(){ $('start').disabled=true;try{const r=await fetch('/api/backtest/durations/start',{method:'POST'});const d=await r.json();if(!r.ok&&r.status!==409)throw Error(d.message||'Не удалось запустить');render(d.status||{});poll()}catch(e){$('state').textContent=e.message;$('start').disabled=false}}
 $('start').onclick=startRun;
