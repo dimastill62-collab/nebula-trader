@@ -366,9 +366,104 @@ def analyze_symbol(symbol, timeframe, seconds):
         "evaluated_at": datetime.now(timezone.utc).isoformat()
     }
 
+MINI_APP_HTML = r"""<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#080d18"><title>NEBULA TRADER</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#080d18;--panel:#111a2a;--line:#24334a;--muted:#91a1b8;--text:#edf4ff;--cyan:#5ce1f2;--green:#42dda2;--red:#ff7184;--amber:#ffc36f}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% -10%,#1b3153 0,transparent 42%),var(--bg);color:var(--text);font:14px Inter,system-ui,Segoe UI,sans-serif}
+main{max-width:760px;margin:auto;padding:20px 16px calc(28px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;justify-content:space-between;padding:8px 0 20px;border-bottom:1px solid var(--line)}
+.brand{font-weight:900;letter-spacing:1.6px}.brand small{display:block;color:var(--muted);font-size:9px;letter-spacing:2px;margin-top:4px}
+.pill{font-size:10px;color:var(--green);border:1px solid #285844;padding:6px 9px;border-radius:20px}
+h1{font-size:27px;line-height:1.1;margin:24px 0 8px}p.lead{color:var(--muted);font-size:12px;line-height:1.6;margin:0 0 18px}
+.panel{background:linear-gradient(145deg,#121d2e,#0d1523);border:1px solid var(--line);border-radius:16px;padding:16px;margin:12px 0}
+.label{font-size:10px;letter-spacing:1.5px;color:var(--muted);font-weight:800;margin-bottom:9px}
+select,button{font:inherit}select{width:100%;background:#0b1422;color:var(--text);border:1px solid #2b3c55;border-radius:10px;padding:13px;margin:3px 0 12px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}.seg{display:flex;gap:7px;flex-wrap:wrap;margin:3px 0 12px}
+.seg button{background:#0b1422;color:#aab9cf;border:1px solid #2b3c55;border-radius:9px;padding:10px 12px;flex:1;min-width:55px}
+.seg button.active{border-color:var(--cyan);color:var(--cyan);background:#102637}
+.primary{width:100%;padding:14px;border:0;border-radius:11px;background:linear-gradient(100deg,#54d9ef,#7186ff);color:#06101b;font-weight:900;letter-spacing:.5px}
+.primary:disabled{opacity:.5}.muted{color:var(--muted)}.status{font-size:12px;color:#c5d2e5;line-height:1.5;margin-top:10px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.stat{background:#0b1422;border:1px solid var(--line);border-radius:11px;padding:12px}.stat b{font-size:21px;display:block}.stat span{font-size:9px;color:var(--muted);letter-spacing:1px}
+.signal{border:1px solid var(--line);background:#0b1422;border-radius:12px;padding:13px;margin-top:9px}
+.signal-head{display:flex;justify-content:space-between;align-items:center;gap:8px}.symbol{font-weight:900}.direction{font-weight:900;font-size:11px;padding:6px 8px;border-radius:7px}.BUY{color:var(--green);background:#12372d}.SELL{color:var(--red);background:#3a1c29}
+.tier{font-size:9px;border:1px solid #52647e;border-radius:20px;padding:4px 7px;color:#c6d4e8;margin-left:6px}.tier.strong{color:var(--green);border-color:#286149}.tier.early{color:var(--amber);border-color:#70562d}
+.details{font-size:11px;color:#afbdd1;line-height:1.7;margin-top:9px}.empty{color:var(--muted);font-size:12px;padding:14px 2px}
+footer{text-align:center;color:#718099;font-size:10px;line-height:1.6;padding:20px 5px}
+@media(min-width:600px){main{padding-top:28px}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}.grid2 .panel{margin:0}}
+</style></head><body><main>
+<header><div class="brand">NEBULA TRADER<small>QUANTUM AI · MARKET INTELLIGENCE</small></div><div class="pill">● READ ONLY</div></header>
+<h1>Рынок под контролем.<br><span style="color:var(--cyan)">Сигналы в одном окне.</span></h1>
+<p class="lead">Аналитика Deriv Rise/Fall. Сигналы не гарантируют результат; автосделки отключены.</p>
+<div class="grid2">
+<section class="panel"><div class="label">ВЫБОР АКТИВА</div><select id="asset"><option>Загружаем инструменты…</option></select>
+<div class="label">ТАЙМФРЕЙМ</div><div class="seg" id="tf"><button data-v="1m" class="active">1 мин</button><button data-v="5m">5 мин</button><button data-v="15m">15 мин</button></div>
+<div class="label">ЭКСПИРАЦИЯ</div><div class="seg" id="expiry"><button data-v="1">1</button><button data-v="2">2</button><button data-v="3">3</button><button data-v="5">5</button></div>
+<button class="primary" id="one">ПОЛУЧИТЬ СИГНАЛ</button><div class="status" id="oneStatus">Выбери актив и параметры.</div><div id="oneResult"></div></section>
+<section class="panel"><div class="label">СКАНЕР РЫНКА</div><div class="stats"><div class="stat"><b id="checked">—</b><span>ПРОВЕРЕНО</span></div><div class="stat"><b id="buys">—</b><span>BUY</span></div><div class="stat"><b id="sells">—</b><span>SELL</span></div></div>
+<button class="primary" id="scan" style="margin-top:14px">СКАНИРОВАТЬ ВСЕ РЫНКИ</button><div class="status" id="scanStatus">Сканирование использует актуальные свечи Deriv.</div><div id="results"></div></section>
+</div>
+<footer>STRONG: 5–6/6 · NORMAL: 4/6 · EARLY: 3/6<br>Уровень отражает число совпавших признаков, а не вероятность выигрыша.<br>NEBULA TRADER · QUANTUM AI</footer>
+</main>
+<script>
+const tg=window.Telegram&&window.Telegram.WebApp;if(tg){tg.ready();tg.expand();try{tg.setHeaderColor('#080d18');tg.setBackgroundColor('#080d18')}catch(e){}}
+let tf='1m',bars=1;
+document.querySelectorAll('#tf button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tf button').forEach(x=>x.classList.remove('active'));b.classList.add('active');tf=b.dataset.v});
+document.querySelectorAll('#expiry button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#expiry button').forEach(x=>x.classList.remove('active'));b.classList.add('active');bars=Number(b.dataset.v)});
+function esc(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function tier(score){return score>=5?['STRONG','strong']:score===4?['NORMAL','']:['EARLY','early']}
+function card(s,expiryText){const t=tier(Number(s.score)||0);return '<div class="signal"><div class="signal-head"><span class="symbol">'+esc(s.symbol)+' <span class="tier '+t[1]+'">'+t[0]+'</span></span><span class="direction '+esc(s.signal)+'">'+(s.signal==='BUY'?'BUY ↑':'SELL ↓')+'</span></div><div class="details">Цена: '+esc(s.price)+'<br>Сила: '+esc(s.score)+'/6 · RSI '+esc(s.rsi)+' · ADX '+esc(s.adx)+(expiryText?'<br>Экспирация: '+esc(expiryText):'')+'<br>'+esc(s.reason)+'</div></div>'}
+async function loadAssets(){const sel=document.getElementById('asset');try{const r=await fetch('/api/miniapp/assets');const d=await r.json();if(!r.ok)throw Error(d.message||'Не удалось получить активы');sel.innerHTML=d.assets.map(x=>'<option value="'+esc(x)+'">'+esc(x)+'</option>').join('');document.getElementById('oneStatus').textContent='Доступно активов: '+d.count}catch(e){sel.innerHTML='<option>Ошибка загрузки</option>';document.getElementById('oneStatus').textContent=e.message}}
+document.getElementById('one').onclick=async()=>{const btn=document.getElementById('one'),status=document.getElementById('oneStatus'),out=document.getElementById('oneResult');btn.disabled=true;out.innerHTML='';status.textContent='Анализирую выбранный инструмент…';try{const q=new URLSearchParams({symbol:document.getElementById('asset').value,timeframe:tf,bars:String(bars)});const r=await fetch('/api/miniapp/signal?'+q);const d=await r.json();if(!r.ok)throw Error(d.message||'Ошибка анализа');status.textContent='Анализ завершён';out.innerHTML=d.signal==='BUY'||d.signal==='SELL'?card(d, d.expiry_bars+' свеч. · '+d.expiry_minutes+' мин'):'<div class="empty">Сейчас нет подтверждённого BUY/SELL. '+esc(d.reason)+'</div>'}catch(e){status.textContent=e.message}finally{btn.disabled=false}};
+document.getElementById('scan').onclick=async()=>{const btn=document.getElementById('scan'),status=document.getElementById('scanStatus'),out=document.getElementById('results');btn.disabled=true;out.innerHTML='';status.textContent='Сканер проверяет рынки. Это может занять несколько минут…';try{const r=await fetch('/api/miniapp/scan?timeframe='+tf);const d=await r.json();if(!r.ok)throw Error(d.message||'Ошибка сканирования');const a=d.signals||[];document.getElementById('checked').textContent=d.count;document.getElementById('buys').textContent=a.filter(x=>x.signal==='BUY').length;document.getElementById('sells').textContent=a.filter(x=>x.signal==='SELL').length;status.textContent='Сканирование завершено · '+a.length+' подтверждённых сигналов';out.innerHTML=a.length?a.map(x=>card(x,'')).join(''):'<div class="empty">Подтверждённых сигналов нет. Не будем угадывать направление.</div>'}catch(e){status.textContent=e.message}finally{btn.disabled=false}};
+loadAssets();
+</script></body></html>"""
+
 @app.get("/", response_class=HTMLResponse)
+@app.get("/miniapp", response_class=HTMLResponse)
 def home():
-    return "NEBULA TRADER Telegram bot backend is online. No user-facing website."
+    return MINI_APP_HTML
+
+@app.get("/api/miniapp/assets")
+def miniapp_assets():
+    try:
+        symbols, total = get_catalogue()
+        names = [x.get("symbol") or x.get("underlying_symbol") for x in symbols]
+        return {"assets": [x for x in names if x], "count": len([x for x in names if x]), "catalogue_total": total}
+    except Exception as exc:
+        return JSONResponse(status_code=502, content={"message": str(exc)[:240], "assets": []})
+
+@app.get("/api/miniapp/scan")
+def miniapp_scan(timeframe: str = Query("1m")):
+    try:
+        payload = quantum_scan(timeframe)
+        candidates = [x for x in payload["signals"] if x.get("signal") in ("BUY", "SELL")]
+        candidates.sort(key=lambda x: (x.get("score", 0), x.get("adx", 0)), reverse=True)
+        return {"ok": True, "timeframe": timeframe, "count": payload["count"], "signals": candidates,
+                "message": "Сила сетапа не является вероятностью выигрыша."}
+    except Exception as exc:
+        return JSONResponse(status_code=502, content={"ok": False, "signals": [], "message": str(exc)[:300]})
+
+@app.get("/api/miniapp/signal")
+def miniapp_signal(symbol: str = Query(...), timeframe: str = Query("1m"), bars: int = Query(1)):
+    try:
+        if bars not in (1, 2, 3, 5):
+            raise ValueError("Экспирация должна быть 1, 2, 3 или 5 свечей.")
+        seconds = timeframe_seconds(timeframe)
+        symbols, _ = get_catalogue()
+        allowed = {x.get("symbol") or x.get("underlying_symbol") for x in symbols}
+        if symbol not in allowed:
+            raise ValueError("Актив не найден в доступном каталоге.")
+        result = analyze_symbol(symbol, timeframe, seconds)
+        result["expiry_bars"] = bars
+        result["expiry_minutes"] = seconds * bars // 60
+        return result
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"message": str(exc)})
+    except Exception as exc:
+        return JSONResponse(status_code=502, content={"message": str(exc)[:300]})
 
 @app.get("/api/health")
 def health():
@@ -489,6 +584,7 @@ def tg_send(chat_id, text, reply_markup=None):
 
 def bot_keyboard():
     return {"inline_keyboard": [
+        [{"text": "📱 Открыть NEBULA Mini App", "web_app": {"url": "https://nebula-trader-site.onrender.com/miniapp"}}],
         [{"text": "🔎 Сканировать рынок", "callback_data": "scan"},
          {"text": "🏆 Лучший актив", "callback_data": "best"}],
         [{"text": "ℹ️ Помощь", "callback_data": "help"}]
