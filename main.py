@@ -1,69 +1,72 @@
-import os, json, urllib.request, urllib.parse, urllib.error
+import os
+import json
+import math
+import time
+import urllib.parse
+import urllib.request
+import urllib.error
 from datetime import datetime, timezone
-from fastapi import FastAPI
+
+from fastapi import FastAPI, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-app = FastAPI(title="NEBULA TRADER", version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+APP_NAME = "NEBULA TRADER · QUANTUM AI"
+VENUE = "binodex"
+MAX_SCAN_ASSETS = max(1, min(122, int(os.getenv("MAX_SCAN_ASSETS", "5"))))
+CACHE_SECONDS = max(5, int(os.getenv("CANDLE_CACHE_SECONDS", "30")))
 
-ASSETS = [
-    {"symbol": "EUR/USD", "name": "Euro / US Dollar", "group": "Forex OTC"},
-    {"symbol": "GBP/USD", "name": "British Pound / US Dollar", "group": "Forex OTC"},
-    {"symbol": "USD/JPY", "name": "US Dollar / Japanese Yen", "group": "Forex OTC"},
-    {"symbol": "BTC/USD", "name": "Bitcoin / US Dollar", "group": "Crypto OTC"},
-    {"symbol": "XAU/USD", "name": "Gold / US Dollar", "group": "Metals OTC"},
-]
+app = FastAPI(title=APP_NAME, version="2.0.0")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 PAGE = r"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NEBULA TRADER — OTC Intelligence</title>
-<meta name="theme-color" content="#080b13">
+<title>NEBULA TRADER — Quantum AI</title><meta name="theme-color" content="#080b13">
 <style>
-:root{color-scheme:dark;--bg:#080b13;--panel:#101624;--panel2:#0c1220;--line:#202b3d;--muted:#8794aa;--text:#edf3ff;--cyan:#54d9ef;--blue:#6c8cff;--green:#3cdaa0;--red:#ff6b7b}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% -15%,#182b4b 0,transparent 42%),var(--bg);color:var(--text);font:14px Inter,ui-sans-serif,system-ui,Segoe UI,sans-serif}
+:root{color-scheme:dark;--bg:#080b13;--panel:#101624;--line:#202b3d;--muted:#8794aa;--text:#edf3ff;--cyan:#54d9ef;--blue:#6c8cff;--green:#3cdaa0;--red:#ff6b7b;--amber:#ffbf69}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% -15%,#182b4b 0,transparent 42%),var(--bg);color:var(--text);font:14px Inter,system-ui,Segoe UI,sans-serif}
 .shell{max-width:1440px;margin:auto;padding:26px 30px}.top{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:22px}
-.brand{display:flex;align-items:center;gap:12px;font-weight:800;letter-spacing:2px}.logo{width:38px;height:38px;border-radius:12px;background:linear-gradient(135deg,#62e5ee,#657bff);display:grid;place-items:center;color:#07101d;font-size:20px;font-weight:900;box-shadow:0 0 28px #54d9ef44}
-.brand small{display:block;color:var(--muted);font-size:9px;letter-spacing:2.4px;margin-top:3px;font-weight:600}
-.topright{display:flex;align-items:center;gap:18px;color:var(--muted);font-size:12px}.live{display:flex;align-items:center;gap:8px;color:#b9c7d9}.dot{width:7px;height:7px;background:var(--red);border-radius:50%;box-shadow:0 0 10px #ff6b7b}
-.hero{padding:42px 0 26px;display:flex;justify-content:space-between;align-items:flex-end;gap:20px}.eyebrow{color:var(--cyan);font-size:10px;font-weight:800;letter-spacing:2.4px}.hero h1{font-size:clamp(28px,4vw,44px);line-height:1.05;margin:12px 0 10px;letter-spacing:-1.6px}.hero p{color:var(--muted);margin:0;max-width:600px;line-height:1.65}.statusbox{background:#121c2c;border:1px solid #293951;padding:14px 18px;border-radius:14px;min-width:220px}.statusbox span{color:var(--muted);font-size:10px;letter-spacing:1.4px}.statusbox strong{display:block;margin-top:7px;font-size:13px;color:#ffbf69}
-.grid{display:grid;grid-template-columns:1.5fr .85fr;gap:18px}.panel{background:linear-gradient(145deg,#111a2a,#0d1421);border:1px solid var(--line);border-radius:18px;padding:20px;box-shadow:0 14px 45px #0002}.panelhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}.panelhead h2{font-size:13px;letter-spacing:1.2px;margin:0}.sub{color:var(--muted);font-size:11px}
-.assets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.asset{background:var(--panel2);border:1px solid #1d2a3d;border-radius:13px;padding:15px;display:flex;justify-content:space-between;align-items:center}.asset b{font-size:13px}.asset small{display:block;color:var(--muted);font-size:10px;margin-top:5px}.tag{font-size:9px;color:#9eabc0;border:1px solid #2a374a;padding:5px 7px;border-radius:7px}
-.controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}.tf{background:#101a2a;color:#aab8cb;border:1px solid #26354b;border-radius:9px;padding:9px 13px;cursor:pointer}.tf.active{border-color:var(--cyan);color:var(--cyan);background:#102531}
+.brand{display:flex;align-items:center;gap:12px;font-weight:800;letter-spacing:2px}.logo{width:38px;height:38px;border-radius:12px;background:linear-gradient(135deg,#62e5ee,#657bff);display:grid;place-items:center;color:#07101d;font-size:20px;font-weight:900}
+.brand small{display:block;color:var(--muted);font-size:9px;letter-spacing:2.4px;margin-top:3px}.topright{display:flex;align-items:center;gap:18px;color:var(--muted);font-size:12px}
+.live{display:flex;align-items:center;gap:8px;color:#b9c7d9}.dot{width:7px;height:7px;background:var(--amber);border-radius:50%}
+.hero{padding:42px 0 26px;display:flex;justify-content:space-between;align-items:flex-end;gap:20px}.eyebrow{color:var(--cyan);font-size:10px;font-weight:800;letter-spacing:2.4px}
+.hero h1{font-size:clamp(28px,4vw,44px);line-height:1.05;margin:12px 0 10px;letter-spacing:-1.6px}.hero p{color:var(--muted);margin:0;max-width:620px;line-height:1.65}
+.statusbox{background:#121c2c;border:1px solid #293951;padding:14px 18px;border-radius:14px;min-width:235px}.statusbox span{color:var(--muted);font-size:10px;letter-spacing:1.4px}.statusbox strong{display:block;margin-top:7px;font-size:13px;color:var(--amber)}
+.grid{display:grid;grid-template-columns:1.5fr .85fr;gap:18px}.panel{background:linear-gradient(145deg,#111a2a,#0d1421);border:1px solid var(--line);border-radius:18px;padding:20px;box-shadow:0 14px 45px #0002}
+.panelhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}.panelhead h2{font-size:13px;letter-spacing:1.2px;margin:0}.sub{color:var(--muted);font-size:11px}
+.controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.tf{background:#101a2a;color:#aab8cb;border:1px solid #26354b;border-radius:9px;padding:9px 13px;cursor:pointer}.tf.active{border-color:var(--cyan);color:var(--cyan);background:#102531}
 button.scan{margin-top:16px;width:100%;border:0;border-radius:11px;padding:14px;background:linear-gradient(100deg,#54d9ef,#7186ff);color:#06101b;font-weight:800;letter-spacing:.8px;cursor:pointer}button.scan:disabled{opacity:.42;cursor:not-allowed}
-.notice{margin-top:13px;padding:12px 14px;background:#1e1a16;border:1px solid #54402a;border-radius:10px;color:#d9b98e;font-size:11px;line-height:1.55}
-.metric{padding:15px 0;border-bottom:1px solid var(--line)}.metric:last-child{border:0}.metric span{display:block;color:var(--muted);font-size:10px;letter-spacing:1px}.metric b{display:block;margin-top:7px;font-size:19px}.muted{color:var(--muted)}
+.notice{margin-top:13px;padding:12px 14px;background:#151e2c;border:1px solid #293951;border-radius:10px;color:#c1cde0;font-size:11px;line-height:1.55}
+.metric{padding:15px 0;border-bottom:1px solid var(--line)}.metric:last-child{border:0}.metric span{display:block;color:var(--muted);font-size:10px;letter-spacing:1px}.metric b{display:block;margin-top:7px;font-size:17px}.muted{color:var(--muted)}
+.results{margin-top:18px;display:grid;gap:9px}.result{background:#0b1320;border:1px solid #243248;border-radius:12px;padding:13px}.resulttop{display:flex;justify-content:space-between;gap:10px;align-items:center}.symbol{font-weight:800}.signal{font-size:10px;font-weight:800;padding:5px 8px;border-radius:7px}.buy{color:var(--green);background:#12352c}.sell{color:var(--red);background:#3a1c29}.hold{color:var(--amber);background:#3b3020}
+.details{font-size:11px;color:#aebbd0;line-height:1.6;margin-top:8px}.score{color:var(--cyan);font-weight:700}
 .bottom{margin-top:18px;display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.mini{background:#0d1420;border:1px solid var(--line);border-radius:13px;padding:15px}.mini b{font-size:12px}.mini p{font-size:10px;color:var(--muted);line-height:1.55;margin:7px 0 0}
 footer{padding:28px 2px;color:#65738a;font-size:10px;display:flex;justify-content:space-between;gap:12px}
-@media(max-width:850px){.shell{padding:18px}.hero{align-items:flex-start;flex-direction:column}.grid{grid-template-columns:1fr}.bottom{grid-template-columns:1fr}.topright .hide{display:none}}
-@media(max-width:480px){.assets{grid-template-columns:1fr}.topright{gap:8px}.statusbox{width:100%}}
-</style></head>
-<body><main class="shell">
-<header class="top"><div class="brand"><div class="logo">N</div><div>NEBULA TRADER<small>OTC INTELLIGENCE TERMINAL</small></div></div><div class="topright"><span class="hide">MARKET ANALYSIS</span><span class="live"><i class="dot"></i><span id="feedLabel">FEED OFFLINE</span></span></div></header>
-<section class="hero"><div><div class="eyebrow">MARKET INTELLIGENCE / 01</div><h1>See the market.<br><span style="color:var(--cyan)">Read the move.</span></h1><p>Аналитическая панель для OTC-рынков BinoDex. Только проверяемые данные, прозрачные условия и никаких автоматических сделок.</p></div><div class="statusbox"><span>DATA CONNECTION</span><strong id="connection">Проверяем источник данных…</strong></div></section>
-<section class="grid"><div class="panel"><div class="panelhead"><h2>WATCHLIST / OTC MARKETS</h2><span class="sub">5 instruments</span></div><div class="assets" id="assets"><div class="asset"><div><b>EUR/USD</b><small>Euro / US Dollar</small></div><span class="tag">FOREX OTC</span></div><div class="asset"><div><b>GBP/USD</b><small>British Pound / US Dollar</small></div><span class="tag">FOREX OTC</span></div><div class="asset"><div><b>USD/JPY</b><small>US Dollar / Japanese Yen</small></div><span class="tag">FOREX OTC</span></div><div class="asset"><div><b>BTC/USD</b><small>Bitcoin / US Dollar</small></div><span class="tag">CRYPTO OTC</span></div><div class="asset"><div><b>XAU/USD</b><small>Gold / US Dollar</small></div><span class="tag">METALS OTC</span></div></div>
-<div class="panelhead" style="margin:22px 0 10px"><h2>TIMEFRAME</h2><span class="sub">Select analysis window</span></div><div class="controls"><button class="tf" data-tf="30s">30 SEC</button><button class="tf active" data-tf="1m">1 MIN</button><button class="tf" data-tf="5m">5 MIN</button><button class="tf" data-tf="15m">15 MIN</button></div><button class="scan" id="scan" disabled>RUN MARKET SCAN</button><div class="notice" id="notice">Источник котировок ещё не подключён. Панель не генерирует вымышленные BUY/SELL-сигналы. После настройки официального источника данные и сканирование станут доступны.</div></div>
-<aside class="panel"><div class="panelhead"><h2>SYSTEM STATUS</h2><span class="sub">LIVE CHECK</span></div><div class="metric"><span>QUOTE PROVIDER</span><b id="provider">Not connected</b></div><div class="metric"><span>LAST DATA UPDATE</span><b class="muted" id="updated">—</b></div><div class="metric"><span>ACTIVE STRATEGY</span><b>EMA · RSI · MACD · SMC</b></div><div class="metric"><span>EXECUTION MODE</span><b style="color:var(--green)">READ ONLY</b></div></aside></section>
-<section class="bottom"><div class="mini"><b>01 / VERIFIED INPUTS</b><p>Signals are only calculated from fresh market candles. Missing or stale data blocks signal generation.</p></div><div class="mini"><b>02 / TRANSPARENT ANALYSIS</b><p>Indicators and conditions are shown before a directional setup can be considered valid.</p></div><div class="mini"><b>03 / NO AUTO-TRADING</b><p>No broker login, deposit access or automatic order placement. You remain in control.</p></div></section>
-<footer><span>NEBULA TRADER © 2026</span><span>Independent analytical tool · Not investment advice</span></footer>
+@media(max-width:850px){.shell{padding:18px}.hero{align-items:flex-start;flex-direction:column}.grid{grid-template-columns:1fr}.bottom{grid-template-columns:1fr}}
+@media(max-width:480px){.topright .hide{display:none}.statusbox{width:100%}}
+</style></head><body><main class="shell">
+<header class="top"><div class="brand"><div class="logo">N</div><div>NEBULA TRADER<small>POWERED BY QUANTUM AI</small></div></div><div class="topright"><span class="hide">MARKET INTELLIGENCE</span><span class="live"><i class="dot"></i><span id="feedLabel">CHECKING FEED</span></span></div></header>
+<section class="hero"><div><div class="eyebrow">QUANTUM AI / SIGNAL ENGINE 01</div><h1>See the market.<br><span style="color:var(--cyan)">Read the move.</span></h1><p>Аналитический агент для OTC-инструментов BinoDex. Проверяет свечи, тренд, импульс и волатильность. Только реальные данные и объяснимые сигналы — без автоматических сделок.</p></div><div class="statusbox"><span>DATA CONNECTION</span><strong id="connection">Проверяем OTCharts…</strong></div></section>
+<section class="grid"><div class="panel"><div class="panelhead"><h2>MARKET SCANNER / BinoDex</h2><span class="sub" id="assetCount">— instruments</span></div>
+<div class="panelhead" style="margin:22px 0 10px"><h2>TIMEFRAME</h2><span class="sub">Свечи рынка</span></div><div class="controls"><button class="tf" data-tf="30s">30 SEC</button><button class="tf active" data-tf="1m">1 MIN</button><button class="tf" data-tf="5m">5 MIN</button><button class="tf" data-tf="15m">15 MIN</button></div>
+<button class="scan" id="scan" disabled>RUN QUANTUM AI SCAN</button><div class="notice" id="notice">Проверяем источник данных. Сигналы не будут создаваться, если свечи устарели, отсутствуют или содержат разрывы.</div><div class="results" id="results"></div></div>
+<aside class="panel"><div class="panelhead"><h2>AGENT STATUS</h2><span class="sub">READ ONLY</span></div><div class="metric"><span>QUOTE PROVIDER</span><b id="provider">OTCharts · проверка</b></div><div class="metric"><span>AVAILABLE ASSETS</span><b class="muted" id="assetsValue">—</b></div><div class="metric"><span>ANALYSIS MODEL</span><b>EMA · RSI · MACD · ADX · ATR</b></div><div class="metric"><span>DECISION POLICY</span><b>Confluence scoring</b></div><div class="metric"><span>EXECUTION MODE</span><b style="color:var(--green)">NO AUTO-TRADING</b></div></aside></section>
+<section class="bottom"><div class="mini"><b>01 / VERIFIED INPUTS</b><p>Расчёты выполняются на свежих свечах BinoDex из OTCharts. Нет данных — нет сигнала.</p></div><div class="mini"><b>02 / EXPLAINABLE DECISIONS</b><p>Каждый BUY/SELL сопровождается оценкой совпадения индикаторов и объяснением условий.</p></div><div class="mini"><b>03 / HONEST STATISTICS</b><p>Сила сетапа не является вероятностью выигрыша. Точность можно оценить только отдельным тестированием.</p></div></section>
+<footer><span>NEBULA TRADER · QUANTUM AI © 2026</span><span>Independent analytical tool · Not investment advice</span></footer>
 </main><script>
-let timeframe='1m';document.querySelectorAll('.tf').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tf').forEach(x=>x.classList.remove('active'));b.classList.add('active');timeframe=b.dataset.tf}));
-async function status(){try{const r=await fetch('/api/status');const d=await r.json();document.getElementById('connection').textContent=d.connected?'Источник подключён':'Ожидает подключения источника';document.getElementById('provider').textContent=d.provider;document.getElementById('feedLabel').textContent=d.connected?'FEED READY':'FEED OFFLINE';document.getElementById('updated').textContent=d.last_update||'—';document.getElementById('scan').disabled=!d.connected;document.getElementById('notice').textContent=d.message}catch(e){document.getElementById('connection').textContent='API недоступен'}}
-document.getElementById('scan').addEventListener('click',async()=>{const n=document.getElementById('notice');n.textContent='Запрашиваем реальные свечи BinoDex…';const r=await fetch('/api/scan?timeframe='+timeframe);const d=await r.json();if(!r.ok){n.textContent=d.message||'Ошибка API';return;}n.innerHTML='<b>Результаты сканирования</b><br>'+d.signals.map(s=>s.symbol+': '+s.signal+' · RSI '+s.rsi+' · '+s.reason).join('<br>');});status();
+function esc(v){return String(v??'').replace(/[&<>\"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[ch]));}\nlet timeframe='1m';document.querySelectorAll('.tf').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tf').forEach(x=>x.classList.remove('active'));b.classList.add('active');timeframe=b.dataset.tf}));
+async function status(){try{const r=await fetch('/api/status');const d=await r.json();document.getElementById('connection').textContent=d.connected?'OTCharts · BinoDex доступен':'Источник не подтверждён';document.getElementById('provider').textContent=d.provider;document.getElementById('feedLabel').textContent=d.connected?'FEED READY':'FEED OFFLINE';document.getElementById('scan').disabled=!d.connected;document.getElementById('notice').textContent=d.message;document.getElementById('assetCount').textContent=d.asset_count+' instruments';document.getElementById('assetsValue').textContent=d.asset_count}catch(e){document.getElementById('connection').textContent='API недоступен'}}
+document.getElementById('scan').addEventListener('click',async()=>{const btn=document.getElementById('scan'),n=document.getElementById('notice'),out=document.getElementById('results');btn.disabled=true;out.innerHTML='';n.textContent='Quantum AI анализирует доступные инструменты…';try{const r=await fetch('/api/scan?timeframe='+timeframe);const d=await r.json();if(!r.ok)throw new Error(d.message||'Ошибка API');n.textContent=d.message;out.innerHTML=d.signals.map(s=>'<div class="result"><div class="resulttop"><span class="symbol">'+esc(s.symbol)+'</span><span class="signal '+esc(s.signal.toLowerCase())+'">'+esc(s.signal)+'</span></div><div class="details">Сила сетапа: <span class="score">'+esc(s.score)+'/6</span> · RSI '+esc(s.rsi)+' · ADX '+esc(s.adx)+' · ATR '+esc(s.atr)+'<br>'+esc(s.reason)+'</div></div>').join('')}catch(e){n.textContent=e.message}finally{btn.disabled=false}});
+status();
 </script></body></html>"""
 
-@app.get("/", response_class=HTMLResponse)
-def home():
-    return PAGE
+# Short in-process cache prevents repeated history requests from consuming the API quota.
+_cache = {}
 
-@app.get("/api/health")
-def health():
-    return {"ok": True, "service": "nebula-trader", "time": datetime.now(timezone.utc).isoformat()}
-
-def otc_get(path, params=None):
+def api_get(path, params=None):
     key = os.getenv("OTCHARTS_API_KEY", "").strip()
     if not key:
-        raise RuntimeError("Не задан секрет OTCHARTS_API_KEY в Render.")
+        raise RuntimeError("В Render не задан OTCHARTS_API_KEY.")
     query = "?" + urllib.parse.urlencode(params or {}) if params else ""
     req = urllib.request.Request(
         "https://otcharts.com" + path + query,
@@ -73,134 +76,269 @@ def otc_get(path, params=None):
     try:
         with urllib.request.urlopen(req, timeout=18) as response:
             return json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:400]
-        raise RuntimeError("OTCharts API вернул HTTP " + str(e.code) + ": " + detail)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:300]
+        raise RuntimeError("OTCharts HTTP " + str(exc.code) + ": " + detail)
 
-def tf_seconds(timeframe):
+def cached_get(path, params=None, ttl=CACHE_SECONDS):
+    cache_key = (path, tuple(sorted((params or {}).items())))
+    now = time.time()
+    item = _cache.get(cache_key)
+    if item and now - item[0] < ttl:
+        return item[1]
+    value = api_get(path, params)
+    _cache[cache_key] = (now, value)
+    return value
+
+def timeframe_seconds(value):
     allowed = {"30s": 30, "1m": 60, "5m": 300, "15m": 900}
-    if timeframe not in allowed:
+    if value not in allowed:
         raise ValueError("Недопустимый таймфрейм.")
-    return allowed[timeframe]
+    return allowed[value]
 
-@app.get("/api/status")
-def status():
-    key = os.getenv("OTCHARTS_API_KEY", "").strip()
-    if not key:
-        return {
-            "connected": False,
-            "provider": "Ключ не найден в приложении",
-            "last_update": None,
-            "message": "Render-приложение не видит OTCHARTS_API_KEY. Проверьте переменную именно в сервисе nebula-trader-site → Environment, затем сохраните изменения и дождитесь перезапуска."
-        }
-    try:
-        # Validate the credential and confirm that this key is allowed to read BinoDex.
-        data = otc_get("/v1/venues")
-        venues = data.get("venues", []) if isinstance(data, dict) else []
-        binodex = next((v for v in venues if v.get("id") == "binodex"), None)
-        if binodex is None:
-            return {
-                "connected": False,
-                "provider": "OTCharts · BinoDex",
-                "last_update": None,
-                "message": "Ключ принят, но OTCharts не вернул книгу BinoDex. Проверьте доступ книги в настройках API-ключа."
-            }
-        if not binodex.get("open", False):
-            return {
-                "connected": False,
-                "provider": "OTCharts · BinoDex",
-                "last_update": None,
-                "message": "Ключ работает, но тариф/настройка ключа сейчас не открывает BinoDex. Выберите книгу BinoDex в аккаунте OTCharts и сохраните настройки."
-            }
-        return {
-            "connected": True,
-            "provider": "OTCharts · BinoDex",
-            "last_update": datetime.now(timezone.utc).isoformat(),
-            "message": "Подключение подтверждено: ключ принят, книга BinoDex доступна. Можно запускать сканирование."
-        }
-    except Exception as e:
-        detail = str(e)
-        if "HTTP 401" in detail:
-            message = "OTCharts отклонил API-ключ (401). Создайте/скопируйте действующий ключ и обновите OTCHARTS_API_KEY в Render."
-        elif "HTTP 403" in detail:
-            message = "Ключ распознан, но доступ к BinoDex запрещён тарифом или выбором книги. Проверьте книги в аккаунте OTCharts."
-        else:
-            message = "Не удалось проверить OTCharts: " + detail[:220]
-        return {
-            "connected": False,
-            "provider": "OTCharts · проверка не пройдена",
-            "last_update": None,
-            "message": message
-        }
-
-@app.get("/api/assets")
-def assets():
-    if not os.getenv("OTCHARTS_API_KEY", "").strip():
-        return {"assets": [], "message": "API key is not configured"}
-    try:
-        data = otc_get("/v1/symbols", {"venue": "binodex"})
-        return {"assets": data.get("symbols", [])[:5], "count": data.get("count")}
-    except Exception as e:
-        return JSONResponse(status_code=502, content={"assets": [], "message": str(e)})
+def ema(values, period):
+    if not values:
+        return 0.0
+    alpha = 2.0 / (period + 1.0)
+    result = float(values[0])
+    for value in values[1:]:
+        result = alpha * float(value) + (1.0 - alpha) * result
+    return result
 
 def rsi_value(closes, period=14):
     if len(closes) <= period:
         return 50.0
-    gains, losses = [], []
-    for i in range(len(closes)-period, len(closes)):
-        change = closes[i] - closes[i-1]
-        gains.append(max(change, 0))
-        losses.append(max(-change, 0))
-    avg_gain = sum(gains) / period
-    avg_loss = sum(losses) / period
+    changes = [closes[i] - closes[i-1] for i in range(1, len(closes))]
+    gains = [max(x, 0.0) for x in changes]
+    losses = [max(-x, 0.0) for x in changes]
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    for i in range(period, len(gains)):
+        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
     if avg_loss == 0:
         return 100.0 if avg_gain else 50.0
-    return 100 - 100 / (1 + avg_gain / avg_loss)
+    return 100.0 - (100.0 / (1.0 + avg_gain / avg_loss))
 
-def ema(values, period):
-    alpha = 2 / (period + 1)
-    result = values[0]
-    for value in values[1:]:
-        result = alpha * value + (1-alpha) * result
-    return result
+def atr_value(candles, period=14):
+    trs = []
+    for i, c in enumerate(candles):
+        high, low = float(c["high"]), float(c["low"])
+        prev_close = float(candles[i-1]["close"]) if i else float(c["close"])
+        trs.append(max(high-low, abs(high-prev_close), abs(low-prev_close)))
+    if len(trs) < period:
+        return sum(trs) / max(1, len(trs))
+    value = sum(trs[:period]) / period
+    for tr in trs[period:]:
+        value = (value * (period - 1) + tr) / period
+    return value
+
+def adx_value(candles, period=14):
+    if len(candles) < period * 2 + 1:
+        return 0.0
+    plus_dm, minus_dm, tr_values = [], [], []
+    for i in range(1, len(candles)):
+        cur, prev = candles[i], candles[i-1]
+        up = float(cur["high"]) - float(prev["high"])
+        down = float(prev["low"]) - float(cur["low"])
+        plus_dm.append(up if up > down and up > 0 else 0.0)
+        minus_dm.append(down if down > up and down > 0 else 0.0)
+        tr_values.append(max(
+            float(cur["high"]) - float(cur["low"]),
+            abs(float(cur["high"]) - float(prev["close"])),
+            abs(float(cur["low"]) - float(prev["close"]))
+        ))
+    def smooth(values):
+        current = sum(values[:period])
+        out = [current]
+        for v in values[period:]:
+            current = current - current / period + v
+            out.append(current)
+        return out
+    trs, pds, mds = smooth(tr_values), smooth(plus_dm), smooth(minus_dm)
+    dx = []
+    for tr, pdm, mdm in zip(trs, pds, mds):
+        if tr <= 0:
+            dx.append(0.0)
+        else:
+            pdi, mdi = 100.0 * pdm / tr, 100.0 * mdm / tr
+            dx.append(100.0 * abs(pdi-mdi) / max(1e-9, pdi+mdi))
+    if not dx:
+        return 0.0
+    value = sum(dx[:period]) / min(period, len(dx))
+    for v in dx[period:]:
+        value = (value * (period - 1) + v) / period
+    return value
+
+def macd_hist(closes):
+    if len(closes) < 35:
+        return 0.0
+    fast = ema(closes, 12)
+    slow = ema(closes, 26)
+    macd_line = fast - slow
+    # Signal line approximated from the historical MACD series.
+    series = []
+    for i in range(26, len(closes) + 1):
+        segment = closes[:i]
+        series.append(ema(segment, 12) - ema(segment, 26))
+    signal = ema(series, 9) if series else 0.0
+    return macd_line - signal
+
+def analyze_symbol(symbol, timeframe, seconds):
+    candle_data = cached_get("/v1/candles", {
+        "venue": VENUE, "symbol": symbol, "tf": seconds, "limit": 120
+    })
+    if candle_data.get("open") is False:
+        return {"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—", "reason": "Инструмент закрыт на стороне BinoDex."}
+    candles = candle_data.get("candles", [])
+    gaps = candle_data.get("gaps", {}) or {}
+    if gaps.get("missingBars", 0) > 0:
+        return {"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
+                "reason": "В истории обнаружены пропуски свечей — сетап заблокирован."}
+    if len(candles) < 60:
+        return {"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
+                "reason": "Недостаточно истории для устойчивого расчёта индикаторов."}
+    candles = sorted(candles, key=lambda x: int(x.get("time", 0)))
+    # Ignore a forming candle if the provider marks it as such.
+    if candles and candles[-1].get("closed") is False:
+        candles = candles[:-1]
+    if len(candles) < 60:
+        return {"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
+                "reason": "После исключения незакрытой свечи истории недостаточно."}
+    last_time = int(candles[-1].get("time", 0))
+    age = int(time.time()) - last_time
+    if last_time and age > seconds * 3:
+        return {"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
+                "reason": "Последняя свеча устарела; ожидание свежих данных."}
+    closes = [float(c["close"]) for c in candles]
+    last = candles[-1]
+    e9, e21, e50 = ema(closes[-60:], 9), ema(closes[-60:], 21), ema(closes[-60:], 50)
+    rsi = rsi_value(closes)
+    macd = macd_hist(closes)
+    atr = atr_value(candles)
+    adx = adx_value(candles)
+    buy, sell, reasons = 0, 0, []
+
+    if e9 > e21 > e50:
+        buy += 1; reasons.append("EMA 9/21/50: восходящий порядок")
+    elif e9 < e21 < e50:
+        sell += 1; reasons.append("EMA 9/21/50: нисходящий порядок")
+    if macd > 0:
+        buy += 1; reasons.append("MACD histogram положительная")
+    elif macd < 0:
+        sell += 1; reasons.append("MACD histogram отрицательная")
+    if 50 < rsi < 68:
+        buy += 1; reasons.append("RSI подтверждает импульс вверх")
+    elif 32 < rsi < 50:
+        sell += 1; reasons.append("RSI подтверждает импульс вниз")
+    if adx >= 18:
+        if e9 > e21: buy += 1
+        elif e9 < e21: sell += 1
+        reasons.append("ADX подтверждает наличие тренда")
+    body = float(last["close"]) - float(last["open"])
+    prev = candles[-2]
+    prev_body = float(prev["close"]) - float(prev["open"])
+    if body > 0 and prev_body > 0:
+        buy += 1; reasons.append("две последние свечи бычьи")
+    elif body < 0 and prev_body < 0:
+        sell += 1; reasons.append("две последние свечи медвежьи")
+    recent_high = max(float(c["high"]) for c in candles[-11:-1])
+    recent_low = min(float(c["low"]) for c in candles[-11:-1])
+    if float(last["close"]) > recent_high:
+        buy += 1; reasons.append("пробой локального максимума")
+    elif float(last["close"]) < recent_low:
+        sell += 1; reasons.append("пробой локального минимума")
+
+    signal = "HOLD"
+    score = max(buy, sell)
+    if buy >= 4 and buy - sell >= 2 and adx >= 16:
+        signal = "BUY"
+    elif sell >= 4 and sell - buy >= 2 and adx >= 16:
+        signal = "SELL"
+    if signal == "HOLD":
+        explanation = "Недостаточно согласованных подтверждений (BUY " + str(buy) + "/6, SELL " + str(sell) + "/6)."
+    else:
+        explanation = "; ".join(reasons[-4:]) + "."
+    return {
+        "symbol": symbol, "signal": signal, "score": score,
+        "rsi": round(rsi, 2), "adx": round(adx, 2), "atr": round(atr, 6),
+        "price": float(last["close"]), "timeframe": timeframe,
+        "expiry_bars": 1, "reason": explanation,
+        "evaluated_at": datetime.now(timezone.utc).isoformat()
+    }
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return PAGE
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "service": "nebula-trader", "engine": "quantum-ai", "time": datetime.now(timezone.utc).isoformat()}
+
+def get_catalogue():
+    data = cached_get("/v1/symbols", {"venue": VENUE}, ttl=300)
+    symbols = data.get("symbols", [])
+    available = [x for x in symbols if x.get("open") is not False]
+    return available[:MAX_SCAN_ASSETS], data.get("count", len(symbols))
+
+@app.get("/api/status")
+def status():
+    if not os.getenv("OTCHARTS_API_KEY", "").strip():
+        return {"connected": False, "provider": "OTCharts · ключ не задан", "asset_count": 0,
+                "message": "Render не видит OTCHARTS_API_KEY. Добавьте ключ в Environment сервиса nebula-trader-site."}
+    try:
+        venues = cached_get("/v1/venues", ttl=300).get("venues", [])
+        book = next((v for v in venues if v.get("id") == VENUE), None)
+        if not book or not book.get("open", False):
+            return {"connected": False, "provider": "OTCharts · BinoDex закрыт для ключа", "asset_count": 0,
+                    "message": "Ключ распознан, но план OTCharts не открывает книгу BinoDex. Проверьте доступ книги в аккаунте OTCharts."}
+        assets, total = get_catalogue()
+        return {"connected": True, "provider": "OTCharts · BinoDex", "asset_count": len(assets),
+                "catalogue_total": total,
+                "message": "Источник подтверждён. Доступно инструментов для сканирования: " + str(len(assets)) + ". Нажмите RUN QUANTUM AI SCAN."}
+    except Exception as exc:
+        detail = str(exc)
+        if "HTTP 401" in detail:
+            message = "OTCharts отклонил ключ (401). Обновите OTCHARTS_API_KEY в Render."
+        elif "HTTP 403" in detail:
+            message = "Ключ работает, но доступ к книге BinoDex или инструментам ограничен тарифом."
+        else:
+            message = "Проверка OTCharts не пройдена: " + detail[:220]
+        return {"connected": False, "provider": "OTCharts · ошибка проверки", "asset_count": 0, "message": message}
+
+@app.get("/api/assets")
+def assets():
+    try:
+        symbols, total = get_catalogue()
+        return {"assets": symbols, "count": len(symbols), "catalogue_total": total}
+    except Exception as exc:
+        return JSONResponse(status_code=502, content={"assets": [], "message": str(exc)})
 
 @app.get("/api/scan")
-def scan(timeframe: str = "1m"):
+def scan(timeframe: str = Query("1m")):
     try:
-        seconds = tf_seconds(timeframe)
-        catalogue = otc_get("/v1/symbols", {"venue": "binodex"})
-        symbols = catalogue.get("symbols", [])[:5]
+        seconds = timeframe_seconds(timeframe)
+        if not os.getenv("OTCHARTS_API_KEY", "").strip():
+            raise RuntimeError("Не задан OTCHARTS_API_KEY в Render.")
+        venues = cached_get("/v1/venues", ttl=300).get("venues", [])
+        book = next((v for v in venues if v.get("id") == VENUE), None)
+        if not book or not book.get("open", False):
+            raise RuntimeError("Ключ OTCharts не имеет доступа к книге BinoDex.")
+        symbols, _ = get_catalogue()
         if not symbols:
-            raise RuntimeError("Каталог BinoDex не вернул доступных инструментов.")
+            raise RuntimeError("OTCharts не вернул доступных инструментов BinoDex.")
         results = []
         for item in symbols:
             symbol = item.get("symbol")
-            if not symbol:
-                continue
-            candles_data = otc_get("/v1/candles", {
-                "venue": "binodex", "symbol": symbol, "tf": seconds, "limit": 120
-            })
-            candles = candles_data.get("candles", [])
-            closes = [float(x["close"]) for x in candles if "close" in x]
-            if len(closes) < 30:
-                results.append({"symbol": symbol, "signal": "HOLD", "rsi": "—", "reason": "Недостаточно свечей"})
-                continue
-            fast, slow = ema(closes[-60:], 9), ema(closes[-60:], 21)
-            rsi = rsi_value(closes)
-            if fast > slow and 50 <= rsi <= 68:
-                signal, reason = "BUY", "EMA trend up + RSI confirmation"
-            elif fast < slow and 32 <= rsi <= 50:
-                signal, reason = "SELL", "EMA trend down + RSI confirmation"
-            else:
-                signal, reason = "HOLD", "Нет согласованного подтверждения"
-            results.append({
-                "symbol": symbol, "signal": signal, "rsi": round(rsi, 2),
-                "price": closes[-1], "reason": reason,
-                "candle_time": candles[-1].get("time")
-            })
-        return {"ok": True, "timeframe": timeframe, "signals": results,
-                "message": "Анализ завершён по реальным свечам OTCharts/BinoDex."}
-    except ValueError as e:
-        return JSONResponse(status_code=400, content={"ok": False, "signals": [], "message": str(e)})
-    except Exception as e:
-        return JSONResponse(status_code=502, content={"ok": False, "signals": [], "message": str(e)})
+            if symbol:
+                try:
+                    results.append(analyze_symbol(symbol, timeframe, seconds))
+                except Exception as exc:
+                    results.append({"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
+                                    "reason": "Анализ остановлен: " + str(exc)[:160]})
+        return {"ok": True, "engine": "Quantum AI", "timeframe": timeframe, "signals": results,
+                "scanned": len(results), "message": "Сканирование завершено по свечам OTCharts/BinoDex. Сила сетапа не является вероятностью выигрыша."}
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "signals": [], "message": str(exc)})
+    except Exception as exc:
+        return JSONResponse(status_code=502, content={"ok": False, "signals": [], "message": str(exc)})
