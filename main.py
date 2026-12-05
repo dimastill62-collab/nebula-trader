@@ -477,14 +477,17 @@ def historical_signal(candles, timeframe, seconds):
     rsi, macd, atr, adx = rsi_value(closes), macd_hist(closes), atr_value(window), adx_value(window)
     close, op = float(last["close"]), float(last["open"])
     body = close - op
+    prev_close = float(prev["close"])
     atr_safe = max(float(atr), 1e-12)
+    two_bullish = body > 0 and prev_close > float(prev["open"])
+    two_bearish = body < 0 and prev_close < float(prev["open"])
     bull_trend = e9 > e21 > e50 and e21 > prev_e21
     bear_trend = e9 < e21 < e50 and e21 < prev_e21
     bull_macd, bear_macd = macd > 0, macd < 0
     bull_rsi, bear_rsi = 52 <= rsi <= 68, 32 <= rsi <= 48
     strong_trend = adx >= 20
-    bull_candle = body > 0 and abs(body) >= 0.10 * atr_safe and close > e9
-    bear_candle = body < 0 and abs(body) >= 0.10 * atr_safe and close < e9
+    bull_candle = body > 0 and abs(body) >= 0.10 * atr_safe and close > e9 and not two_bearish
+    bear_candle = body < 0 and abs(body) >= 0.10 * atr_safe and close < e9 and not two_bullish
     prior_high = max(float(c["high"]) for c in window[-11:-1])
     prior_low = min(float(c["low"]) for c in window[-11:-1])
     bull_breakout, bear_breakout = close > prior_high, close < prior_low
