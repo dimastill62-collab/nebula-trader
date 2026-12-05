@@ -1018,7 +1018,7 @@ async def process_telegram_update(update):
                 allowed = {x.get("symbol") or x.get("underlying_symbol") for x in symbols}
                 if symbol not in allowed:
                     raise ValueError("Актив больше не входит в доступный каталог.")
-                tg_send(chat_id, "⏳ Анализирую <b>" + escape(symbol) + "</b> · " + escape(timeframe) + " · " + str(bars) + " свеч(и)…")
+                tg_send(chat_id, "⏳ Анализирую <b>" + escape(symbol) + "</b> · " + escape(timeframe) + " · экспирация " + format_contract_duration(expiry_seconds) + "…")
                 result = await asyncio.to_thread(analyze_symbol, symbol, timeframe, seconds)
                 result["expiry_seconds"] = expiry_seconds
                 result["expiry_label"] = format_contract_duration(expiry_seconds)
