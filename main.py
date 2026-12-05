@@ -272,7 +272,7 @@ def analyze_symbol(symbol, timeframe, seconds):
 
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return {"service": "NEBULA TRADER", "mode": "Telegram bot backend", "status": "online"}
+    return "NEBULA TRADER Telegram bot backend is online. No user-facing website."
 
 @app.get("/api/health")
 def health():
