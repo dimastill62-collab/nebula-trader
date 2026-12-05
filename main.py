@@ -521,7 +521,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=5000):
         _duration_backtest_state.update({
             "status": "running", "provider": "Deriv public tick history · Synthetic markets",
             "assets_total": len(symbols), "assets_done": 0, "errors": 0,
-            "tick_count": tick_count, "durations": list(stats.values()),
+            "tick_count_per_asset": tick_count, "ticks_received": 0, "durations": list(stats.values()),
             "started_at": datetime.now(timezone.utc).isoformat(),
             "finished_at": None,
             "message": "Загружаю тики и проверяю каждый сигнал на всех девяти экспирациях."
@@ -574,7 +574,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=5000):
                             bucket["max_losing_streak"] = max(
                                 bucket["max_losing_streak"], per_asset_streak[duration]
                             )
-                _duration_backtest_state["tick_count"] = _duration_backtest_state.get("tick_count", 0) + len(ticks)
+                _duration_backtest_state["ticks_received"] = _duration_backtest_state.get("ticks_received", 0) + len(ticks)
             except Exception as exc:
                 _duration_backtest_state["errors"] += 1
                 _duration_backtest_state.setdefault("asset_errors", []).append(
@@ -718,8 +718,10 @@ $('state').textContent=d.status==='completed'?'БЭКТЕСТ ЗАВЕРШЁН':
 $('progress').value=pct;$('detail').textContent=(d.message||'')+' · '+pct+'%';$('assets').textContent=d.assets_done+'/'+d.assets_total;$('errors').textContent=d.errors||0;
 $('rows').innerHTML=(d.durations||[]).map(x=>{const b=x.by_direction||{},buy=b.BUY||{},sell=b.SELL||{};return '<tr><td>'+x.label+'</td><td>'+x.signals+'</td><td>'+x.wins+'</td><td>'+x.losses+'</td><td>'+x.draws+'</td><td>'+(x.accuracy===null?'—':x.accuracy+'%')+'</td><td>'+buy.wins+'/'+buy.losses+'</td><td>'+sell.wins+'/'+sell.losses+'</td><td>'+x.max_losing_streak+'</td></tr>'}).join('')}
 async function poll(){try{const r=await fetch('/api/backtest/durations/status');const d=await r.json();render(d);if(d.status==='running'||d.status==='starting')setTimeout(poll,5000)}catch(e){$('detail').textContent=e.message;setTimeout(poll,8000)}}
-$('start').onclick=async()=>{ $('start').disabled=true;try{const r=await fetch('/api/backtest/durations/start',{method:'POST'});const d=await r.json();if(!r.ok&&r.status!==409)throw Error(d.message||'Не удалось запустить');render(d.status||{});poll()}catch(e){$('state').textContent=e.message;$('start').disabled=false}};
-poll();
+async function startRun(){ $('start').disabled=true;try{const r=await fetch('/api/backtest/durations/start',{method:'POST'});const d=await r.json();if(!r.ok&&r.status!==409)throw Error(d.message||'Не удалось запустить');render(d.status||{});poll()}catch(e){$('state').textContent=e.message;$('start').disabled=false}}
+$('start').onclick=startRun;
+async function boot(){try{const r=await fetch('/api/backtest/durations/status');const d=await r.json();render(d);if(d.status==='idle')await startRun();else if(d.status==='running'||d.status==='starting')poll()}catch(e){$('detail').textContent=e.message}}
+boot();
 </script></html>""")
 
 
