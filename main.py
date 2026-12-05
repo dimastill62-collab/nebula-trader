@@ -550,6 +550,58 @@ def format_scan(payload, best_only=False):
     lines.append("⚠️ Сила сетапа — не вероятность выигрыша. Это аналитика, не гарантия результата. Автосделок нет.")
     return "\n".join(lines)
 
+def assets_keyboard(symbols, page=0, page_size=10):
+    start = page * page_size
+    rows = []
+    for item in symbols[start:start + page_size]:
+        symbol = item.get("symbol") or item.get("underlying_symbol")
+        if symbol:
+            rows.append([{"text": str(symbol), "callback_data": "asset|" + str(symbol)}])
+    nav = []
+    if page > 0:
+        nav.append({"text": "⬅️ Назад", "callback_data": "page|" + str(page - 1)})
+    if start + page_size < len(symbols):
+        nav.append({"text": "Далее ➡️", "callback_data": "page|" + str(page + 1)})
+    if nav:
+        rows.append(nav)
+    rows.append([{"text": "🏠 Главное меню", "callback_data": "home"}])
+    return {"inline_keyboard": rows}
+
+def timeframe_keyboard(symbol):
+    return {"inline_keyboard": [
+        [{"text": "1 мин", "callback_data": "tf|" + symbol + "|1m"},
+         {"text": "5 мин", "callback_data": "tf|" + symbol + "|5m"},
+         {"text": "15 мин", "callback_data": "tf|" + symbol + "|15m"}],
+        [{"text": "⬅️ К активам", "callback_data": "assets|0"}]
+    ]}
+
+def expiry_keyboard(symbol, timeframe):
+    seconds = timeframe_seconds(timeframe)
+    rows = []
+    for bars in (1, 2, 3, 5):
+        total_minutes = seconds * bars // 60
+        label = str(bars) + (" свеча" if bars == 1 else " свечи") + " · " + str(total_minutes) + " мин"
+        rows.append([{"text": label, "callback_data": "run|" + symbol + "|" + timeframe + "|" + str(bars)}])
+    rows.append([{"text": "⬅️ Выбрать таймфрейм", "callback_data": "asset|" + symbol}])
+    return {"inline_keyboard": rows}
+
+def selected_signal_text(result, timeframe, bars):
+    signal = result.get("signal", "HOLD")
+    label = "🟢 BUY ↑" if signal == "BUY" else ("🔴 SELL ↓" if signal == "SELL" else "⚪ Нет подтверждённого сигнала")
+    minutes = timeframe_seconds(timeframe) * bars // 60
+    return (
+        "🧠 <b>NEBULA TRADER · QUANTUM AI</b>\n\n"
+        "Актив: <b>" + escape(str(result.get("symbol", "—"))) + "</b>\n"
+        "Направление: <b>" + label + "</b>\n"
+        "Таймфрейм: <b>" + escape(timeframe) + "</b>\n"
+        "Экспирация: <b>" + str(bars) + " свеч(и) · " + str(minutes) + " мин</b>\n"
+        "Цена: <code>" + escape(str(result.get("price", "—"))) + "</code>\n"
+        "Сила сетапа: <b>" + escape(str(result.get("score", 0))) + "/6</b> · RSI "
+        + escape(str(result.get("rsi", "—"))) + " · ADX " + escape(str(result.get("adx", "—"))) + "\n\n"
+        + escape(str(result.get("reason", ""))) + "\n\n"
+        "⚠️ Экспирация задаёт горизонт оценки; фильтры пока не калиброваны отдельно под каждую длительность. Сила сетапа не является вероятностью выигрыша. Автосделок нет."
+    )
+
 async def process_telegram_update(update):
     try:
         if "callback_query" in update:
@@ -557,19 +609,71 @@ async def process_telegram_update(update):
             telegram_api("answerCallbackQuery", {"callback_query_id": query["id"]})
             chat_id = query["message"]["chat"]["id"]
             action = query.get("data", "help")
-        else:
-            message = update.get("message", {})
-            chat = message.get("chat", {})
-            chat_id = chat.get("id")
-            action = (message.get("text") or "/help").split()[0].split("@")[0].lower()
+            parts = action.split("|")
+            command = parts[0]
+            if command == "home":
+                tg_send(chat_id, "🧠 <b>NEBULA TRADER</b>\nВыбери действие:", bot_keyboard())
+                return
+            if command in ("assets", "page"):
+                page = int(parts[1]) if len(parts) > 1 else 0
+                symbols, total = await asyncio.to_thread(get_catalogue)
+                tg_send(chat_id, "📚 <b>Выбери актив</b> · доступно: " + str(len(symbols)) + " (страница " + str(page + 1) + ")", assets_keyboard(symbols, page))
+                return
+            if command == "asset" and len(parts) == 2:
+                symbol = parts[1]
+                tg_send(chat_id, "🎯 <b>" + escape(symbol) + "</b>\nВыбери таймфрейм свечи:", timeframe_keyboard(symbol))
+                return
+            if command == "tf" and len(parts) == 3:
+                symbol, timeframe = parts[1], parts[2]
+                timeframe_seconds(timeframe)
+                tg_send(chat_id, "⏱ <b>" + escape(symbol) + "</b> · таймфрейм " + escape(timeframe) + "\nВыбери экспирацию:", expiry_keyboard(symbol, timeframe))
+                return
+            if command == "run" and len(parts) == 4:
+                symbol, timeframe, bars = parts[1], parts[2], int(parts[3])
+                if bars not in (1, 2, 3, 5):
+                    raise ValueError("Недопустимая экспирация.")
+                seconds = timeframe_seconds(timeframe)
+                symbols, _ = await asyncio.to_thread(get_catalogue)
+                allowed = {x.get("symbol") or x.get("underlying_symbol") for x in symbols}
+                if symbol not in allowed:
+                    raise ValueError("Актив больше не входит в доступный каталог.")
+                tg_send(chat_id, "⏳ Анализирую <b>" + escape(symbol) + "</b> · " + escape(timeframe) + " · " + str(bars) + " свеч(и)…")
+                result = await asyncio.to_thread(analyze_symbol, symbol, timeframe, seconds)
+                result["expiry_bars"] = bars
+                tg_send(chat_id, selected_signal_text(result, timeframe, bars), {
+                    "inline_keyboard": [
+                        [{"text": "🔁 Другая экспирация", "callback_data": "tf|" + symbol + "|" + timeframe}],
+                        [{"text": "📚 Выбрать другой актив", "callback_data": "assets|0"}]
+                    ]
+                })
+                return
+            return
+        message = update.get("message", {})
+        chat = message.get("chat", {})
+        chat_id = chat.get("id")
+        raw_action = (message.get("text") or "/help").split()
+        action = raw_action[0].split("@")[0].lower() if raw_action else "/help"
         if not chat_id:
             return
         if action in ("/start", "/help", "help"):
             tg_send(chat_id,
                 "🧠 <b>NEBULA TRADER</b>\nQuantum AI · анализ рынков Deriv\n\n"
-                "Команды:\n/scan — сканировать доступные инструменты\n/best — лучший текущий BUY/SELL сетап\n/help — помощь\n\n"
-                "Пока подключён режим анализа без автоматических сделок.",
-                bot_keyboard())
+                "Команды:\n/scan — сканировать доступные инструменты\n/best — лучший текущий BUY/SELL сетап\n"
+                "/assets — выбрать актив и экспирацию\n/signal SYMBOL — анализ конкретного актива\n/help — помощь\n\n"
+                "Только аналитика, без автоматических сделок.", bot_keyboard())
+            return
+        if action in ("/assets", "assets"):
+            symbols, _ = await asyncio.to_thread(get_catalogue)
+            tg_send(chat_id, "📚 <b>Выбери актив</b> · доступно: " + str(len(symbols)), assets_keyboard(symbols, 0))
+            return
+        if action == "/signal" and len(raw_action) > 1:
+            symbol = raw_action[1].upper()
+            symbols, _ = await asyncio.to_thread(get_catalogue)
+            allowed = {x.get("symbol") or x.get("underlying_symbol") for x in symbols}
+            if symbol not in allowed:
+                tg_send(chat_id, "Не нашёл этот актив в текущем каталоге. Используй /assets.")
+                return
+            tg_send(chat_id, "🎯 <b>" + escape(symbol) + "</b>\nВыбери таймфрейм:", timeframe_keyboard(symbol))
             return
         if action in ("/scan", "scan", "/best", "best"):
             tg_send(chat_id, "⏳ Quantum AI проверяет свечи и индикаторы. Это может занять некоторое время.")
@@ -580,8 +684,13 @@ async def process_telegram_update(update):
                 tg_send(chat_id, "⚠️ Сканирование не выполнено:\n" + escape(str(exc)[:500]), bot_keyboard())
             return
         tg_send(chat_id, "Неизвестная команда. Нажми /help.", bot_keyboard())
-    except Exception:
-        return
+    except Exception as exc:
+        try:
+            if "callback_query" in update:
+                chat_id = update["callback_query"]["message"]["chat"]["id"]
+                tg_send(chat_id, "⚠️ Не удалось выполнить действие: " + escape(str(exc)[:300]))
+        except Exception:
+            pass
 
 @app.on_event("startup")
 async def configure_telegram_webhook():
