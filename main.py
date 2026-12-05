@@ -949,25 +949,28 @@ def timeframe_keyboard(symbol):
     ]}
 
 def expiry_keyboard(symbol, timeframe):
-    seconds = timeframe_seconds(timeframe)
     rows = []
-    for bars in (1, 2, 3, 5):
-        total_minutes = seconds * bars // 60
-        label = str(bars) + (" свеча" if bars == 1 else " свечи") + " · " + str(total_minutes) + " мин"
-        rows.append([{"text": label, "callback_data": "run|" + symbol + "|" + timeframe + "|" + str(bars)}])
+    info = deriv_rise_fall_durations(symbol) if DATA_PROVIDER == "deriv" else {
+        "durations": [{"seconds": x, "label": format_contract_duration(x)} for x in _DURATION_PRESETS if x >= 60]
+    }
+    options = info.get("durations", [])
+    for index in range(0, len(options), 2):
+        pair = options[index:index + 2]
+        rows.append([{"text": item["label"], "callback_data": "run|" + symbol + "|" + timeframe + "|" + str(item["seconds"])}
+                     for item in pair])
     rows.append([{"text": "⬅️ Выбрать таймфрейм", "callback_data": "asset|" + symbol}])
     return {"inline_keyboard": rows}
 
-def selected_signal_text(result, timeframe, bars):
+def selected_signal_text(result, timeframe, expiry_seconds):
     signal = result.get("signal", "HOLD")
     label = "🟢 BUY ↑" if signal == "BUY" else ("🔴 SELL ↓" if signal == "SELL" else "⚪ Нет подтверждённого сигнала")
-    minutes = timeframe_seconds(timeframe) * bars // 60
+    expiry_label = format_contract_duration(expiry_seconds)
     return (
         "🧠 <b>NEBULA TRADER · QUANTUM AI</b>\n\n"
         "Актив: <b>" + escape(str(result.get("symbol", "—"))) + "</b>\n"
         "Направление: <b>" + label + "</b>\n"
         "Таймфрейм: <b>" + escape(timeframe) + "</b>\n"
-        "Экспирация: <b>" + str(bars) + " свеч(и) · " + str(minutes) + " мин</b>\n"
+        "Экспирация Rise/Fall: <b>" + escape(expiry_label) + "</b>\n"
         "Цена: <code>" + escape(str(result.get("price", "—"))) + "</code>\n"
         "Сила сетапа: <b>" + escape(str(result.get("score", 0))) + "/6</b> · RSI "
         + escape(str(result.get("rsi", "—"))) + " · ADX " + escape(str(result.get("adx", "—"))) + "\n\n"
@@ -1002,9 +1005,14 @@ async def process_telegram_update(update):
                 tg_send(chat_id, "⏱ <b>" + escape(symbol) + "</b> · таймфрейм " + escape(timeframe) + "\nВыбери экспирацию:", expiry_keyboard(symbol, timeframe))
                 return
             if command == "run" and len(parts) == 4:
-                symbol, timeframe, bars = parts[1], parts[2], int(parts[3])
-                if bars not in (1, 2, 3, 5):
-                    raise ValueError("Недопустимая экспирация.")
+                symbol, timeframe, expiry_seconds = parts[1], parts[2], int(parts[3])
+                timeframe_seconds(timeframe)
+                if DATA_PROVIDER == "deriv":
+                    allowed_durations = {x["seconds"] for x in deriv_rise_fall_durations(symbol)["durations"]}
+                else:
+                    allowed_durations = {x for x in _DURATION_PRESETS if x >= 60}
+                if expiry_seconds not in allowed_durations:
+                    raise ValueError("Эта экспирация недоступна для выбранного инструмента.")
                 seconds = timeframe_seconds(timeframe)
                 symbols, _ = await asyncio.to_thread(get_catalogue)
                 allowed = {x.get("symbol") or x.get("underlying_symbol") for x in symbols}
@@ -1012,8 +1020,9 @@ async def process_telegram_update(update):
                     raise ValueError("Актив больше не входит в доступный каталог.")
                 tg_send(chat_id, "⏳ Анализирую <b>" + escape(symbol) + "</b> · " + escape(timeframe) + " · " + str(bars) + " свеч(и)…")
                 result = await asyncio.to_thread(analyze_symbol, symbol, timeframe, seconds)
-                result["expiry_bars"] = bars
-                tg_send(chat_id, selected_signal_text(result, timeframe, bars), {
+                result["expiry_seconds"] = expiry_seconds
+                result["expiry_label"] = format_contract_duration(expiry_seconds)
+                tg_send(chat_id, selected_signal_text(result, timeframe, expiry_seconds), {
                     "inline_keyboard": [
                         [{"text": "🔁 Другая экспирация", "callback_data": "tf|" + symbol + "|" + timeframe}],
                         [{"text": "📚 Выбрать другой актив", "callback_data": "assets|0"}]
