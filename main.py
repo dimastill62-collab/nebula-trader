@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from html import escape
 import hashlib
 import asyncio
+import threading
 import websocket
 
 from fastapi import FastAPI, Query, Request, BackgroundTasks
@@ -141,9 +142,9 @@ def deriv_catalogue():
             available.append(item)
     return available[:MAX_SCAN_ASSETS], len(available)
 
-def deriv_candles(symbol, seconds):
+def deriv_candles(symbol, seconds, count=120):
     response = deriv_request({
-        "ticks_history": symbol, "end": "latest", "count": 120,
+        "ticks_history": symbol, "end": "latest", "count": max(70, min(1000, int(count))),
         "style": "candles", "granularity": seconds
     }, ("history", "candles"))
     raw = response.get("candles", [])
@@ -348,6 +349,165 @@ def analyze_symbol(symbol, timeframe, seconds):
         "expiry_bars": 1, "reason": explanation,
         "evaluated_at": datetime.now(timezone.utc).isoformat()
     }
+
+
+def historical_signal(candles, timeframe, seconds):
+    """Apply the live strict strategy to a historical prefix without looking ahead."""
+    if len(candles) < 70:
+        return None
+    window = candles[-120:]
+    for left, right in zip(window, window[1:]):
+        if int(right.get("time", 0)) - int(left.get("time", 0)) != seconds:
+            return None
+    closes = [float(c["close"]) for c in window]
+    last, prev = window[-1], window[-2]
+    e9, e21, e50 = ema(closes[-60:], 9), ema(closes[-60:], 21), ema(closes[-60:], 50)
+    prev_e21 = ema(closes[-61:-1], 21)
+    rsi, macd, atr, adx = rsi_value(closes), macd_hist(closes), atr_value(window), adx_value(window)
+    close, op = float(last["close"]), float(last["open"])
+    body = close - op
+    atr_safe = max(float(atr), 1e-12)
+    bull_trend = e9 > e21 > e50 and e21 > prev_e21
+    bear_trend = e9 < e21 < e50 and e21 < prev_e21
+    bull_macd, bear_macd = macd > 0, macd < 0
+    bull_rsi, bear_rsi = 52 <= rsi <= 68, 32 <= rsi <= 48
+    strong_trend = adx >= 20
+    bull_candle = body > 0 and abs(body) >= 0.10 * atr_safe and close > e9
+    bear_candle = body < 0 and abs(body) >= 0.10 * atr_safe and close < e9
+    prior_high = max(float(c["high"]) for c in window[-11:-1])
+    prior_low = min(float(c["low"]) for c in window[-11:-1])
+    bull_breakout, bear_breakout = close > prior_high, close < prior_low
+    buy_checks = [bull_trend, bull_macd, bull_rsi, strong_trend, bull_candle, bull_breakout]
+    sell_checks = [bear_trend, bear_macd, bear_rsi, strong_trend, bear_candle, bear_breakout]
+    buy_score, sell_score = sum(bool(x) for x in buy_checks), sum(bool(x) for x in sell_checks)
+    buy_ready = bull_trend and bull_macd and bull_rsi and strong_trend and bull_candle and buy_score >= 5
+    sell_ready = bear_trend and bear_macd and bear_rsi and strong_trend and bear_candle and sell_score >= 5
+    if buy_ready and not sell_ready:
+        return {"signal": "BUY", "score": buy_score}
+    if sell_ready and not buy_ready:
+        return {"signal": "SELL", "score": sell_score}
+    return None
+
+
+_backtest_state = {
+    "status": "idle", "timeframe": None, "provider": None, "assets_total": 0,
+    "assets_done": 0, "signals": 0, "wins": 0, "losses": 0, "draws": 0,
+    "errors": 0, "accuracy": None, "max_losing_streak": 0, "by_direction": {},
+    "results": [], "started_at": None, "finished_at": None, "message": "Бэктест ещё не запускался."
+}
+_backtest_lock = threading.Lock()
+
+
+def run_mass_backtest(timeframe, max_assets, history_count):
+    global _backtest_state
+    seconds = timeframe_seconds(timeframe)
+    try:
+        symbols, total = get_catalogue()
+        if max_assets > 0:
+            symbols = symbols[:max_assets]
+        _backtest_state.update({
+            "status": "running", "timeframe": timeframe,
+            "provider": "Deriv public synthetic markets" if DATA_PROVIDER == "deriv" else "OTCharts/BinoDex",
+            "assets_total": len(symbols), "assets_done": 0,
+            "signals": 0, "wins": 0, "losses": 0, "draws": 0, "errors": 0,
+            "accuracy": None, "max_losing_streak": 0,
+            "by_direction": {"BUY": {"wins": 0, "losses": 0, "draws": 0},
+                              "SELL": {"wins": 0, "losses": 0, "draws": 0}},
+            "results": [], "started_at": datetime.now(timezone.utc).isoformat(),
+            "finished_at": None,
+            "message": "Загружаю историю и проверяю каждый закрытый сигнал на следующей свече."
+        })
+        global_wins = global_losses = global_draws = global_signals = 0
+        current_streak = max_streak = 0
+        for item in symbols:
+            symbol = item.get("symbol") or item.get("underlying_symbol")
+            if not symbol:
+                _backtest_state["assets_done"] += 1
+                continue
+            try:
+                if DATA_PROVIDER == "deriv":
+                    data = deriv_candles(symbol, seconds, count=history_count)
+                else:
+                    data = cached_get("/v1/candles", {
+                        "venue": VENUE, "symbol": symbol, "tf": seconds, "limit": history_count
+                    }, ttl=1)
+                candles = sorted(data.get("candles", []), key=lambda x: int(x.get("time", 0)))
+                now_ts = int(time.time())
+                candles = [c for c in candles if c.get("closed") is not False and int(c.get("time", 0)) + seconds <= now_ts]
+                aw, al, ad, n = 0, 0, 0, 0
+                streak = 0
+                for idx in range(69, len(candles) - 1):
+                    prefix = candles[:idx + 1]
+                    signal = historical_signal(prefix, timeframe, seconds)
+                    if not signal:
+                        continue
+                    # Entry is assumed at the next candle open; expiry is one full candle.
+                    outcome_candle = candles[idx + 1]
+                    entry = float(outcome_candle["open"])
+                    exit_price = float(outcome_candle["close"])
+                    direction = signal["signal"]
+                    n += 1
+                    global_signals += 1
+                    if exit_price == entry:
+                        ad += 1
+                        global_draws += 1
+                        streak = 0
+                        _backtest_state["by_direction"][direction]["draws"] += 1
+                    elif (exit_price > entry and direction == "BUY") or (exit_price < entry and direction == "SELL"):
+                        aw += 1
+                        global_wins += 1
+                        streak = 0
+                        _backtest_state["by_direction"][direction]["wins"] += 1
+                    else:
+                        al += 1
+                        global_losses += 1
+                        streak += 1
+                        max_streak = max(max_streak, streak)
+                        _backtest_state["by_direction"][direction]["losses"] += 1
+                _backtest_state["results"].append({
+                    "symbol": symbol, "signals": n, "wins": aw, "losses": al, "draws": ad,
+                    "accuracy": round(100 * aw / (aw + al), 2) if aw + al else None
+                })
+            except Exception as exc:
+                _backtest_state["errors"] += 1
+                _backtest_state["results"].append({"symbol": symbol, "error": str(exc)[:180]})
+            _backtest_state["assets_done"] += 1
+            _backtest_state["signals"] = global_signals
+            _backtest_state["wins"] = global_wins
+            _backtest_state["losses"] = global_losses
+            _backtest_state["draws"] = global_draws
+            _backtest_state["accuracy"] = round(100 * global_wins / (global_wins + global_losses), 2) if global_wins + global_losses else None
+            _backtest_state["max_losing_streak"] = max_streak
+            _backtest_state["message"] = "Обработано активов: " + str(_backtest_state["assets_done"]) + "/" + str(len(symbols)) + "."
+        _backtest_state["status"] = "completed"
+        _backtest_state["finished_at"] = datetime.now(timezone.utc).isoformat()
+        _backtest_state["message"] = "Бэктест завершён. Процент рассчитан без ничьих; результаты не гарантируют будущую доходность."
+    except Exception as exc:
+        _backtest_state["status"] = "failed"
+        _backtest_state["finished_at"] = datetime.now(timezone.utc).isoformat()
+        _backtest_state["message"] = "Бэктест остановлен: " + str(exc)[:240]
+
+
+@app.post("/api/backtest/start")
+def start_mass_backtest(timeframe: str = Query("1m"), max_assets: int = Query(0), history: int = Query(500)):
+    try:
+        timeframe_seconds(timeframe)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"message": str(exc)})
+    if max_assets < 0 or max_assets > 500 or history < 100 or history > 1000:
+        return JSONResponse(status_code=400, content={"message": "max_assets: 0–500, history: 100–1000."})
+    with _backtest_lock:
+        if _backtest_state.get("status") == "running":
+            return JSONResponse(status_code=409, content={"message": "Бэктест уже выполняется.", "status": _backtest_state})
+        _backtest_state["status"] = "starting"
+        thread = threading.Thread(target=run_mass_backtest, args=(timeframe, max_assets, history), daemon=True)
+        thread.start()
+    return {"ok": True, "message": "Массовый бэктест запущен.", "status": _backtest_state}
+
+
+@app.get("/api/backtest/status")
+def mass_backtest_status():
+    return dict(_backtest_state)
 
 MINI_APP_HTML = r"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
