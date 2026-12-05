@@ -117,25 +117,27 @@ def deriv_request(payload, expected_type, timeout=15):
             if message.get("error"):
                 err = message["error"]
                 raise RuntimeError("Deriv API: " + str(err.get("message", err)))
-            if message.get("req_id") == request_id and message.get("msg_type") == expected_type:
+            if message.get("req_id") == request_id and message.get("msg_type") in (expected_type if isinstance(expected_type, (tuple, list, set)) else (expected_type,)):
                 return message
         raise RuntimeError("Deriv API timeout while waiting for " + expected_type)
     finally:
         ws.close()
 
 def deriv_catalogue():
-    response = deriv_request({"active_symbols": "brief"}, "active_symbols")
+    response = deriv_request({"active_symbols": "brief", "product_type": "basic"}, "active_symbols")
     items = response.get("active_symbols", [])
-    # Keep symbols that are not explicitly marked as closed/suspended.
-    available = [x for x in items if x.get("exchange_is_open") is not False and x.get("is_trading_suspended") is not True]
+    # Keep the returned catalogue intact: the public API may omit exchange status fields.
+    available = [x for x in items if isinstance(x, dict) and (x.get("symbol") or x.get("underlying_symbol"))]
     return available[:MAX_SCAN_ASSETS], len(items)
 
 def deriv_candles(symbol, seconds):
     response = deriv_request({
         "ticks_history": symbol, "end": "latest", "count": 120,
         "style": "candles", "granularity": seconds
-    }, "candles")
+    }, ("history", "candles"))
     raw = response.get("candles", [])
+    if not raw and isinstance(response.get("history"), dict):
+        raw = response["history"].get("candles", [])
     now = int(time.time())
     candles = []
     for item in raw:
@@ -476,7 +478,7 @@ def quantum_scan(timeframe="1m"):
         raise RuntimeError("OTCharts не вернул доступные инструменты BinoDex.")
     results = []
     for item in symbols:
-        symbol = item.get("symbol")
+        symbol = item.get("symbol") or item.get("underlying_symbol")
         if not symbol:
             continue
         try:
