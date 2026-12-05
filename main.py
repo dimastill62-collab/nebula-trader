@@ -1,6 +1,7 @@
 import os
 import json
 import math
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -164,8 +165,62 @@ def deriv_candles(symbol, seconds, count=120):
 def timeframe_seconds(value):
     allowed = {"1m": 60, "5m": 300, "15m": 900}
     if value not in allowed:
-        raise ValueError("Недопустимый таймфрейм.")
+        raise ValueError("Недопустимый таймфрейм свечей.")
     return allowed[value]
+
+
+_DURATION_PRESETS = [15, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1800,
+                     3600, 7200, 14400, 28800, 43200, 86400]
+_duration_cache = {}
+
+
+def parse_contract_duration(value):
+    match = re.fullmatch(r"\\s*(\\d+)\\s*([smhd])\\s*", str(value or "").lower())
+    if not match:
+        raise ValueError("Deriv вернул неизвестный формат длительности: " + str(value))
+    amount = int(match.group(1))
+    multiplier = {"s": 1, "m": 60, "h": 3600, "d": 86400}[match.group(2)]
+    return amount * multiplier
+
+
+def format_contract_duration(seconds):
+    seconds = int(seconds)
+    if seconds % 86400 == 0:
+        return str(seconds // 86400) + " д"
+    if seconds % 3600 == 0:
+        return str(seconds // 3600) + " ч"
+    if seconds % 60 == 0:
+        return str(seconds // 60) + " мин"
+    return str(seconds) + " сек"
+
+
+def deriv_rise_fall_durations(symbol):
+    """Read the actual Rise/Fall duration limits for this symbol from Deriv."""
+    cached = _duration_cache.get(symbol)
+    if cached and time.time() - cached[0] < 300:
+        return cached[1]
+    response = deriv_request({"contracts_for": symbol}, "contracts_for", timeout=20)
+    available = response.get("contracts_for", {}).get("available", [])
+    rise_fall = [c for c in available if c.get("contract_type") in ("CALL", "PUT")
+                 or c.get("contract_category") == "callput"]
+    if not rise_fall:
+        raise RuntimeError("Для этого инструмента Deriv не вернул контракты Rise/Fall.")
+    bounds = []
+    for contract in rise_fall:
+        try:
+            bounds.append((parse_contract_duration(contract.get("min_contract_duration")),
+                           parse_contract_duration(contract.get("max_contract_duration"))))
+        except (TypeError, ValueError):
+            continue
+    if not bounds:
+        raise RuntimeError("Deriv не сообщил допустимые границы экспирации Rise/Fall.")
+    minimum = min(x[0] for x in bounds)
+    maximum = max(x[1] for x in bounds)
+    choices = sorted({minimum, maximum, *[x for x in _DURATION_PRESETS if minimum <= x <= maximum]})
+    result = {"symbol": symbol, "min_seconds": minimum, "max_seconds": maximum,
+              "durations": [{"seconds": x, "label": format_contract_duration(x)} for x in choices]}
+    _duration_cache[symbol] = (time.time(), result)
+    return result
 
 def ema(values, period):
     if not values:
@@ -579,7 +634,7 @@ footer{text-align:center;color:#718099;font-size:10px;line-height:1.6;padding:20
 <div class="grid2">
 <section class="panel"><div class="label">ВЫБОР АКТИВА</div><select id="asset"><option>Загружаем инструменты…</option></select>
 <div class="label">ТАЙМФРЕЙМ</div><div class="seg" id="tf"><button data-v="1m" class="active">1 мин</button><button data-v="5m">5 мин</button><button data-v="15m">15 мин</button></div>
-<div class="label">ЭКСПИРАЦИЯ</div><div class="seg" id="expiry"><button data-v="1">1</button><button data-v="2">2</button><button data-v="3">3</button><button data-v="5">5</button></div>
+<div class="label">ЭКСПИРАЦИЯ RISE/FALL · ПО ДОПУСКУ АКТИВА</div><div class="seg" id="expiry"><span class="muted">Загружаем допустимые длительности…</span></div>
 <button class="primary" id="one">ПОЛУЧИТЬ СИГНАЛ</button><div class="status" id="oneStatus">Выбери актив и параметры.</div><div id="oneResult"></div></section>
 <section class="panel"><div class="label">СКАНЕР РЫНКА</div><div class="stats"><div class="stat"><b id="checked">—</b><span>ПРОВЕРЕНО</span></div><div class="stat"><b id="buys">—</b><span>BUY</span></div><div class="stat"><b id="sells">—</b><span>SELL</span></div></div>
 <button class="primary" id="scan" style="margin-top:14px">СКАНИРОВАТЬ ВСЕ РЫНКИ</button><div class="status" id="scanStatus">Сканирование использует актуальные свечи Deriv.</div><div id="results"></div></section>
@@ -588,14 +643,27 @@ footer{text-align:center;color:#718099;font-size:10px;line-height:1.6;padding:20
 </main>
 <script>
 const tg=window.Telegram&&window.Telegram.WebApp;if(tg){tg.ready();tg.expand();try{tg.setHeaderColor('#080d18');tg.setBackgroundColor('#080d18')}catch(e){}}
-let tf='1m',bars=1;
+let tf='1m',expirySeconds=60;
 document.querySelectorAll('#tf button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tf button').forEach(x=>x.classList.remove('active'));b.classList.add('active');tf=b.dataset.v});
-document.querySelectorAll('#expiry button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#expiry button').forEach(x=>x.classList.remove('active'));b.classList.add('active');bars=Number(b.dataset.v)});
+async function loadDurations(){
+ const box=document.getElementById('expiry'),symbol=document.getElementById('asset').value;
+ box.innerHTML='<span class="muted">Проверяем доступные экспирации…</span>';
+ try{
+  const r=await fetch('/api/miniapp/durations?symbol='+encodeURIComponent(symbol)),d=await r.json();
+  if(!r.ok)throw Error(d.message||'Не удалось получить экспирации');
+  const items=d.durations||[];
+  if(!items.length)throw Error('Для этого актива нет доступных длительностей Rise/Fall.');
+  expirySeconds=items.some(x=>x.seconds===expirySeconds)?expirySeconds:items[0].seconds;
+  box.innerHTML=items.map(x=>'<button data-v="'+x.seconds+'" class="'+(x.seconds===expirySeconds?'active':'')+'">'+esc(x.label)+'</button>').join('');
+  box.querySelectorAll('button').forEach(b=>b.onclick=()=>{box.querySelectorAll('button').forEach(x=>x.classList.remove('active'));b.classList.add('active');expirySeconds=Number(b.dataset.v)});
+ }catch(e){box.innerHTML='<span class="muted">'+esc(e.message)+'</span>'}
+}
+document.getElementById('asset').addEventListener('change',loadDurations);
 function esc(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function tier(score){return score>=5?['STRONG','strong']:['STRICT','']}
 function card(s,expiryText){const t=tier(Number(s.score)||0);return '<div class="signal"><div class="signal-head"><span class="symbol">'+esc(s.symbol)+' <span class="tier '+t[1]+'">'+t[0]+'</span></span><span class="direction '+esc(s.signal)+'">'+(s.signal==='BUY'?'BUY ↑':'SELL ↓')+'</span></div><div class="details">Цена: '+esc(s.price)+'<br>Сила: '+esc(s.score)+'/6 · RSI '+esc(s.rsi)+' · ADX '+esc(s.adx)+(expiryText?'<br>Экспирация: '+esc(expiryText):'')+'<br>'+esc(s.reason)+'</div></div>'}
-async function loadAssets(){const sel=document.getElementById('asset');try{const r=await fetch('/api/miniapp/assets');const d=await r.json();if(!r.ok)throw Error(d.message||'Не удалось получить активы');sel.innerHTML=d.assets.map(x=>'<option value="'+esc(x)+'">'+esc(x)+'</option>').join('');document.getElementById('oneStatus').textContent='Доступно активов: '+d.count}catch(e){sel.innerHTML='<option>Ошибка загрузки</option>';document.getElementById('oneStatus').textContent=e.message}}
-document.getElementById('one').onclick=async()=>{const btn=document.getElementById('one'),status=document.getElementById('oneStatus'),out=document.getElementById('oneResult');btn.disabled=true;out.innerHTML='';status.textContent='Анализирую выбранный инструмент…';try{const q=new URLSearchParams({symbol:document.getElementById('asset').value,timeframe:tf,bars:String(bars)});const r=await fetch('/api/miniapp/signal?'+q);const d=await r.json();if(!r.ok)throw Error(d.message||'Ошибка анализа');status.textContent='Анализ завершён';out.innerHTML=d.signal==='BUY'||d.signal==='SELL'?card(d, d.expiry_bars+' свеч. · '+d.expiry_minutes+' мин'):'<div class="empty">Сейчас нет подтверждённого BUY/SELL. '+esc(d.reason)+'</div>'}catch(e){status.textContent=e.message}finally{btn.disabled=false}};
+async function loadAssets(){const sel=document.getElementById('asset');try{const r=await fetch('/api/miniapp/assets');const d=await r.json();if(!r.ok)throw Error(d.message||'Не удалось получить активы');sel.innerHTML=d.assets.map(x=>'<option value="'+esc(x)+'">'+esc(x)+'</option>').join('');document.getElementById('oneStatus').textContent='Доступно активов: '+d.count;await loadDurations()}catch(e){sel.innerHTML='<option>Ошибка загрузки</option>';document.getElementById('oneStatus').textContent=e.message}}
+document.getElementById('one').onclick=async()=>{const btn=document.getElementById('one'),status=document.getElementById('oneStatus'),out=document.getElementById('oneResult');btn.disabled=true;out.innerHTML='';status.textContent='Анализирую выбранный инструмент…';try{const q=new URLSearchParams({symbol:document.getElementById('asset').value,timeframe:tf,duration:String(expirySeconds)+'s'});const r=await fetch('/api/miniapp/signal?'+q);const d=await r.json();if(!r.ok)throw Error(d.message||'Ошибка анализа');status.textContent='Анализ завершён';out.innerHTML=d.signal==='BUY'||d.signal==='SELL'?card(d, d.expiry_label || (d.expiry_minutes+' мин')):'<div class="empty">Сейчас нет подтверждённого BUY/SELL. '+esc(d.reason)+'</div>'}catch(e){status.textContent=e.message}finally{btn.disabled=false}};
 document.getElementById('scan').onclick=async()=>{const btn=document.getElementById('scan'),status=document.getElementById('scanStatus'),out=document.getElementById('results');btn.disabled=true;out.innerHTML='';status.textContent='Сканер проверяет рынки. Это может занять несколько минут…';try{const r=await fetch('/api/miniapp/scan?timeframe='+tf);const d=await r.json();if(!r.ok)throw Error(d.message||'Ошибка сканирования');const a=d.signals||[];document.getElementById('checked').textContent=d.count;document.getElementById('buys').textContent=a.filter(x=>x.signal==='BUY').length;document.getElementById('sells').textContent=a.filter(x=>x.signal==='SELL').length;status.textContent='Сканирование завершено · '+a.length+' подтверждённых сигналов';out.innerHTML=a.length?a.map(x=>card(x,'')).join(''):'<div class="empty">Подтверждённых сигналов нет. Не будем угадывать направление.</div>'}catch(e){status.textContent=e.message}finally{btn.disabled=false}};
 loadAssets();
 </script></body></html>"""
@@ -604,6 +672,25 @@ loadAssets();
 @app.get("/miniapp", response_class=HTMLResponse)
 def home():
     return MINI_APP_HTML
+
+@app.get("/api/miniapp/durations")
+def miniapp_durations(symbol: str = Query(...)):
+    try:
+        symbols, _ = get_catalogue()
+        allowed = {x.get("symbol") or x.get("underlying_symbol") for x in symbols}
+        if symbol not in allowed:
+            raise ValueError("Актив не найден в доступном каталоге.")
+        if DATA_PROVIDER == "deriv":
+            return deriv_rise_fall_durations(symbol)
+        # OTCharts mode has no public per-contract duration metadata.
+        return {"symbol": symbol, "min_seconds": 60, "max_seconds": 86400,
+                "durations": [{"seconds": x, "label": format_contract_duration(x)}
+                              for x in _DURATION_PRESETS if x >= 60]}
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"message": str(exc), "durations": []})
+    except Exception as exc:
+        return JSONResponse(status_code=502, content={"message": str(exc)[:240], "durations": []})
+
 
 @app.get("/api/miniapp/assets")
 def miniapp_assets():
@@ -626,18 +713,25 @@ def miniapp_scan(timeframe: str = Query("1m")):
         return JSONResponse(status_code=502, content={"ok": False, "signals": [], "message": str(exc)[:300]})
 
 @app.get("/api/miniapp/signal")
-def miniapp_signal(symbol: str = Query(...), timeframe: str = Query("1m"), bars: int = Query(1)):
+def miniapp_signal(symbol: str = Query(...), timeframe: str = Query("1m"),
+                   bars: int = Query(1), duration: str = Query(None)):
     try:
-        if bars not in (1, 2, 3, 5):
-            raise ValueError("Экспирация должна быть 1, 2, 3 или 5 свечей.")
         seconds = timeframe_seconds(timeframe)
+        expiry_seconds = parse_contract_duration(duration) if duration else seconds * bars
+
         symbols, _ = get_catalogue()
         allowed = {x.get("symbol") or x.get("underlying_symbol") for x in symbols}
         if symbol not in allowed:
             raise ValueError("Актив не найден в доступном каталоге.")
         result = analyze_symbol(symbol, timeframe, seconds)
-        result["expiry_bars"] = bars
-        result["expiry_minutes"] = seconds * bars // 60
+        if DATA_PROVIDER == "deriv":
+            limits = deriv_rise_fall_durations(symbol)
+            valid = {x["seconds"] for x in limits["durations"]}
+            if expiry_seconds not in valid:
+                raise ValueError("Эта экспирация недоступна для выбранного инструмента.")
+        result["expiry_seconds"] = expiry_seconds
+        result["expiry_label"] = format_contract_duration(expiry_seconds)
+        result["expiry_minutes"] = round(expiry_seconds / 60, 2)
         return result
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"message": str(exc)})
