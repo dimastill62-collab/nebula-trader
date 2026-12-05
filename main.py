@@ -9,6 +9,7 @@ import urllib.error
 from datetime import datetime, timezone
 from html import escape
 import hashlib
+import bisect
 import asyncio
 import threading
 import websocket
@@ -161,6 +162,40 @@ def deriv_candles(symbol, seconds, count=120):
             "closed": epoch + seconds <= now
         })
     return {"candles": candles, "open": True, "gaps": {}}
+
+def deriv_tick_history(symbol, count=5000):
+    """Fetch recent public ticks; used to evaluate sub-minute Rise/Fall expiries."""
+    response = deriv_request({
+        "ticks_history": symbol, "end": "latest",
+        "count": max(1000, min(5000, int(count))), "style": "ticks"
+    }, "history", timeout=35)
+    history = response.get("history", {})
+    times = history.get("times", [])
+    prices = history.get("prices", [])
+    ticks = sorted(
+        ((int(ts), float(price)) for ts, price in zip(times, prices)),
+        key=lambda item: item[0]
+    )
+    if len(ticks) < 100:
+        raise RuntimeError("Deriv вернул слишком мало исторических тиков.")
+    return ticks
+
+
+def candles_from_ticks(ticks, granularity=60):
+    buckets = {}
+    for ts, price in ticks:
+        start = (int(ts) // granularity) * granularity
+        candle = buckets.get(start)
+        if candle is None:
+            buckets[start] = {"time": start, "open": price, "high": price,
+                              "low": price, "close": price, "closed": True}
+        else:
+            candle["high"] = max(candle["high"], price)
+            candle["low"] = min(candle["low"], price)
+            candle["close"] = price
+    now = int(time.time())
+    return [buckets[k] for k in sorted(buckets) if k + granularity <= now]
+
 
 def timeframe_seconds(value):
     allowed = {"1m": 60, "5m": 300, "15m": 900}
@@ -456,6 +491,118 @@ _backtest_state = {
 }
 _backtest_lock = threading.Lock()
 
+_duration_backtest_state = {
+    "status": "idle", "provider": None, "assets_total": 0, "assets_done": 0,
+    "errors": 0, "tick_count": 0, "durations": [], "started_at": None,
+    "finished_at": None, "message": "Мультиэкспирационный бэктест ещё не запускался."
+}
+_duration_backtest_lock = threading.Lock()
+
+
+def run_mass_duration_backtest(max_assets=0, tick_count=5000):
+    global _duration_backtest_state
+    try:
+        if DATA_PROVIDER != "deriv":
+            raise RuntimeError("Тест экспираций 15–300 секунд требует исторических тиков Deriv.")
+        symbols, total = get_catalogue()
+        if max_assets > 0:
+            symbols = symbols[:max_assets]
+        stats = {
+            duration: {
+                "seconds": duration, "label": format_contract_duration(duration),
+                "signals": 0, "wins": 0, "losses": 0, "draws": 0,
+                "accuracy": None, "max_losing_streak": 0,
+                "by_direction": {
+                    "BUY": {"wins": 0, "losses": 0, "draws": 0},
+                    "SELL": {"wins": 0, "losses": 0, "draws": 0}
+                }
+            } for duration in _DURATION_PRESETS
+        }
+        _duration_backtest_state.update({
+            "status": "running", "provider": "Deriv public tick history · Synthetic markets",
+            "assets_total": len(symbols), "assets_done": 0, "errors": 0,
+            "tick_count": tick_count, "durations": list(stats.values()),
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "finished_at": None,
+            "message": "Загружаю тики и проверяю каждый сигнал на всех девяти экспирациях."
+        })
+        for item in symbols:
+            symbol = item.get("symbol") or item.get("underlying_symbol")
+            if not symbol:
+                _duration_backtest_state["assets_done"] += 1
+                continue
+            try:
+                ticks = deriv_tick_history(symbol, tick_count)
+                candles = candles_from_ticks(ticks, 60)
+                tick_times = [x[0] for x in ticks]
+                tick_prices = [x[1] for x in ticks]
+                if len(candles) < 70:
+                    raise RuntimeError("Недостаточно минутных свечей из доступных тиков: " + str(len(candles)))
+                per_asset_streak = {duration: 0 for duration in _DURATION_PRESETS}
+                for idx in range(69, len(candles)):
+                    signal = historical_signal(candles[:idx + 1], "1m", 60)
+                    if not signal:
+                        continue
+                    signal_close_time = int(candles[idx]["time"]) + 60
+                    entry_idx = bisect.bisect_left(tick_times, signal_close_time)
+                    if entry_idx >= len(tick_times):
+                        continue
+                    entry_time = tick_times[entry_idx]
+                    entry_price = tick_prices[entry_idx]
+                    direction = signal["signal"]
+                    for duration in _DURATION_PRESETS:
+                        exit_idx = bisect.bisect_left(tick_times, entry_time + duration)
+                        if exit_idx >= len(tick_times):
+                            continue
+                        exit_price = tick_prices[exit_idx]
+                        bucket = stats[duration]
+                        bucket["signals"] += 1
+                        side = bucket["by_direction"][direction]
+                        if exit_price == entry_price:
+                            bucket["draws"] += 1
+                            side["draws"] += 1
+                            per_asset_streak[duration] = 0
+                        elif ((exit_price > entry_price and direction == "BUY") or
+                              (exit_price < entry_price and direction == "SELL")):
+                            bucket["wins"] += 1
+                            side["wins"] += 1
+                            per_asset_streak[duration] = 0
+                        else:
+                            bucket["losses"] += 1
+                            side["losses"] += 1
+                            per_asset_streak[duration] += 1
+                            bucket["max_losing_streak"] = max(
+                                bucket["max_losing_streak"], per_asset_streak[duration]
+                            )
+                _duration_backtest_state["tick_count"] = _duration_backtest_state.get("tick_count", 0) + len(ticks)
+            except Exception as exc:
+                _duration_backtest_state["errors"] += 1
+                _duration_backtest_state.setdefault("asset_errors", []).append(
+                    {"symbol": symbol, "error": str(exc)[:180]}
+                )
+            _duration_backtest_state["assets_done"] += 1
+            _duration_backtest_state["durations"] = [
+                dict(x, accuracy=round(100 * x["wins"] / (x["wins"] + x["losses"]), 2)
+                     if x["wins"] + x["losses"] else None)
+                for x in stats.values()
+            ]
+            _duration_backtest_state["message"] = (
+                "Обработано активов: " + str(_duration_backtest_state["assets_done"]) +
+                "/" + str(len(symbols)) + "."
+            )
+        _duration_backtest_state["status"] = "completed"
+        _duration_backtest_state["finished_at"] = datetime.now(timezone.utc).isoformat()
+        _duration_backtest_state["message"] = (
+            "Бэктест экспираций завершён. Оценка по тикам; ничьи исключены из процента. "
+            "Исторические тики ограничены доступным окном Deriv."
+        )
+    except Exception as exc:
+        _duration_backtest_state["status"] = "failed"
+        _duration_backtest_state["finished_at"] = datetime.now(timezone.utc).isoformat()
+        _duration_backtest_state["message"] = "Бэктест экспираций остановлен: " + str(exc)[:240]
+
+
+
 
 def run_mass_backtest(timeframe, max_assets, history_count):
     global _backtest_state
@@ -546,6 +693,53 @@ def run_mass_backtest(timeframe, max_assets, history_count):
         _backtest_state["finished_at"] = datetime.now(timezone.utc).isoformat()
         _backtest_state["message"] = "Бэктест остановлен: " + str(exc)[:240]
 
+
+
+@app.get("/backtest/durations", response_class=HTMLResponse)
+def duration_backtest_page():
+    return HTMLResponse(r"""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NEBULA · Rise/Fall expiry backtest</title><style>
+body{margin:0;background:#080d18;color:#edf4ff;font:15px system-ui;padding:24px}main{max-width:980px;margin:auto}
+.panel,.stat{background:#111a2a;border:1px solid #24334a;border-radius:14px;padding:16px;margin:12px 0}
+.muted{color:#91a1b8}button{background:#5ce1f2;color:#07101b;border:0;border-radius:9px;padding:12px 18px;font-weight:800;cursor:pointer}
+progress{width:100%;height:13px;accent-color:#5ce1f2}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:10px;border-bottom:1px solid #24334a}
+@media(max-width:650px){.grid{grid-template-columns:repeat(2,1fr)}}
+</style><main><h1>NEBULA TRADER · RISE/FALL MASS BACKTEST</h1>
+<p class="muted">Один и тот же сигнал на закрытии минутной свечи оценивается по тикам через 15, 30, 45, 60, 90, 120, 180, 240 и 300 секунд. Это Deriv Synthetic, не BinoDex OTC.</p>
+<div class="panel"><div id="state">Готов к запуску</div><progress id="progress" max="100" value="0"></progress><p class="muted" id="detail">Тест использует до 5 000 последних тиков на актив.</p><button id="start">ЗАПУСТИТЬ МАССОВЫЙ БЭКТЕСТ</button></div>
+<div class="grid"><div class="stat">Активы<b id="assets">0/0</b></div><div class="stat">Ошибки<b id="errors">0</b></div><div class="stat">Источник<b>Deriv ticks</b></div><div class="stat">Сроки<b>9</b></div></div>
+<div class="panel"><h3>Результаты по экспирации</h3><div style="overflow:auto"><table><thead><tr><th>Экспирация</th><th>Сигналы</th><th>W</th><th>L</th><th>D</th><th>Точность</th><th>BUY W/L</th><th>SELL W/L</th><th>Макс. серия L</th></tr></thead><tbody id="rows"></tbody></table></div></div>
+<p class="muted">Вход — первый доступный тик после закрытия сигнальной минутной свечи; выход — первый тик на/после срока экспирации. Ничьи не входят в точность. Ограничение истории тиков может дать меньше наблюдений на некоторых активах. Результат не является прогнозом доходности.</p></main>
+<script>
+const $=id=>document.getElementById(id);
+function render(d){const pct=d.assets_total?Math.round(d.assets_done/d.assets_total*100):0;
+$('state').textContent=d.status==='completed'?'БЭКТЕСТ ЗАВЕРШЁН':d.status==='failed'?'БЭКТЕСТ ОСТАНОВЛЕН':d.status==='running'?'ИДЁТ МАССОВЫЙ БЭКТЕСТ':'ОЖИДАНИЕ';
+$('progress').value=pct;$('detail').textContent=(d.message||'')+' · '+pct+'%';$('assets').textContent=d.assets_done+'/'+d.assets_total;$('errors').textContent=d.errors||0;
+$('rows').innerHTML=(d.durations||[]).map(x=>{const b=x.by_direction||{},buy=b.BUY||{},sell=b.SELL||{};return '<tr><td>'+x.label+'</td><td>'+x.signals+'</td><td>'+x.wins+'</td><td>'+x.losses+'</td><td>'+x.draws+'</td><td>'+(x.accuracy===null?'—':x.accuracy+'%')+'</td><td>'+buy.wins+'/'+buy.losses+'</td><td>'+sell.wins+'/'+sell.losses+'</td><td>'+x.max_losing_streak+'</td></tr>'}).join('')}
+async function poll(){try{const r=await fetch('/api/backtest/durations/status');const d=await r.json();render(d);if(d.status==='running'||d.status==='starting')setTimeout(poll,5000)}catch(e){$('detail').textContent=e.message;setTimeout(poll,8000)}}
+$('start').onclick=async()=>{ $('start').disabled=true;try{const r=await fetch('/api/backtest/durations/start',{method:'POST'});const d=await r.json();if(!r.ok&&r.status!==409)throw Error(d.message||'Не удалось запустить');render(d.status||{});poll()}catch(e){$('state').textContent=e.message;$('start').disabled=false}};
+poll();
+</script></html>""")
+
+
+@app.post("/api/backtest/durations/start")
+@app.get("/api/backtest/durations/start")
+def start_duration_backtest(max_assets: int = Query(0)):
+    if max_assets < 0 or max_assets > 500:
+        return JSONResponse(status_code=400, content={"message": "max_assets: 0–500."})
+    with _duration_backtest_lock:
+        if _duration_backtest_state.get("status") in ("running", "starting"):
+            return JSONResponse(status_code=409, content={"message": "Мультиэкспирационный бэктест уже выполняется.", "status": _duration_backtest_state})
+        _duration_backtest_state["status"] = "starting"
+        thread = threading.Thread(target=run_mass_duration_backtest, args=(max_assets, 5000), daemon=True)
+        thread.start()
+    return {"ok": True, "message": "Массовый бэктест экспираций запущен.", "status": _duration_backtest_state}
+
+
+@app.get("/api/backtest/durations/status")
+def duration_backtest_status():
+    return dict(_duration_backtest_state)
 
 
 @app.get("/backtest/run", response_class=HTMLResponse)
