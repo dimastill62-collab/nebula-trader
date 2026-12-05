@@ -169,8 +169,8 @@ def timeframe_seconds(value):
     return allowed[value]
 
 
-_DURATION_PRESETS = [15, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1800,
-                     3600, 7200, 14400, 28800, 43200, 86400]
+# Rise/Fall trade durations requested: 15 seconds through 5 minutes.
+_DURATION_PRESETS = [15, 30, 45, 60, 90, 120, 180, 240, 300]
 _duration_cache = {}
 
 
@@ -215,8 +215,12 @@ def deriv_rise_fall_durations(symbol):
     if not bounds:
         raise RuntimeError("Deriv не сообщил допустимые границы экспирации Rise/Fall.")
     minimum = min(x[0] for x in bounds)
-    maximum = max(x[1] for x in bounds)
-    choices = sorted({minimum, maximum, *[x for x in _DURATION_PRESETS if minimum <= x <= maximum]})
+    maximum = min(300, max(x[1] for x in bounds))
+    if minimum > maximum:
+        raise RuntimeError("Для этого инструмента нет экспираций Rise/Fall в диапазоне 15 секунд — 5 минут.")
+    choices = [x for x in _DURATION_PRESETS if minimum <= x <= maximum]
+    if not choices:
+        raise RuntimeError("Для этого инструмента нет доступных экспираций в диапазоне 15 секунд — 5 минут.")
     result = {"symbol": symbol, "min_seconds": minimum, "max_seconds": maximum,
               "durations": [{"seconds": x, "label": format_contract_duration(x)} for x in choices]}
     _duration_cache[symbol] = (time.time(), result)
@@ -685,7 +689,7 @@ def miniapp_durations(symbol: str = Query(...)):
         # OTCharts mode has no public per-contract duration metadata.
         return {"symbol": symbol, "min_seconds": 60, "max_seconds": 86400,
                 "durations": [{"seconds": x, "label": format_contract_duration(x)}
-                              for x in _DURATION_PRESETS if x >= 60]}
+                              for x in _DURATION_PRESETS]}
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"message": str(exc), "durations": []})
     except Exception as exc:
@@ -951,7 +955,7 @@ def timeframe_keyboard(symbol):
 def expiry_keyboard(symbol, timeframe):
     rows = []
     info = deriv_rise_fall_durations(symbol) if DATA_PROVIDER == "deriv" else {
-        "durations": [{"seconds": x, "label": format_contract_duration(x)} for x in _DURATION_PRESETS if x >= 60]
+        "durations": [{"seconds": x, "label": format_contract_duration(x)} for x in _DURATION_PRESETS]
     }
     options = info.get("durations", [])
     for index in range(0, len(options), 2):
@@ -1010,7 +1014,7 @@ async def process_telegram_update(update):
                 if DATA_PROVIDER == "deriv":
                     allowed_durations = {x["seconds"] for x in deriv_rise_fall_durations(symbol)["durations"]}
                 else:
-                    allowed_durations = {x for x in _DURATION_PRESETS if x >= 60}
+                    allowed_durations = {x for x in _DURATION_PRESETS}
                 if expiry_seconds not in allowed_durations:
                     raise ValueError("Эта экспирация недоступна для выбранного инструмента.")
                 seconds = timeframe_seconds(timeframe)
