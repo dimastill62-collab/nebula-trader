@@ -1,36 +1,41 @@
-# NEBULA TRADER — Telegram-only Quantum AI bot
+# NEBULA TRADER · QUANTUM AI
 
-NEBULA TRADER is delivered to users only through Telegram. The Render web service is a webhook receiver; it does not serve a user-facing website.
+Read-only market analysis service with a web interface, Telegram bot, and historical backtests. The active quote source is **Deriv public Synthetic-market data**. These quotes are not BinoDex OTC quotes.
 
-## Features
+## User interfaces
 
-- Telegram commands: /start, /scan, /best, /help.
-- Inline buttons for market scan and best current setup.
-- Deriv public market-data WebSocket (read-only; no account token required for quotes).
-- Historical one-minute, five-minute and fifteen-minute candles.
-- Quantum AI confluence engine: EMA 9/21/50, RSI(14), MACD histogram, ADX(14), ATR(14), candle momentum and local breakouts.
-- BUY/SELL requires multiple agreeing conditions; otherwise HOLD.
-- No account authorization, order placement, balance access or automatic trading.
+- Web Mini App: `/` and `/miniapp`
+- Telegram bot: `@NebulaTrader_Quantum_Bot`
+- Health: `/api/health`
+- Bot configuration status: `/api/bot-status`
 
-## Render configuration
+## Market data and signals
 
-- Build: pip install -r requirements.txt
-- Start: uvicorn main:app --host 0.0.0.0 --port $PORT
-- Required secrets: TELEGRAM_BOT_TOKEN.
-- Optional: TELEGRAM_WEBHOOK_SECRET, MAX_SCAN_ASSETS (default 5), CANDLE_CACHE_SECONDS (default 30), DATA_PROVIDER (defaults to deriv).
-- OTCHARTS_API_KEY is no longer required when DATA_PROVIDER=deriv.
-- Webhook is configured automatically at startup to https://nebula-trader-site.onrender.com/telegram/webhook.
-- The webhook endpoint verifies Telegram's secret-token header.
+- Public Deriv WebSocket: `wss://api.derivws.com/trading/v1/options/ws/public`
+- Read-only requests: `active_symbols`, `ticks_history`, `contracts_for`
+- No Deriv account token is required for public market quotes.
+- Analysis timeframes: 1m, 5m, 15m.
+- Rise/Fall expiries are read per instrument from `contracts_for`; the UI offers only durations supported by the selected instrument.
+- Signal engine uses EMA 9/21/50, RSI(14), MACD histogram, ADX(14), ATR(14), candle momentum and local breakouts.
+- BUY/SELL requires strict confluence; otherwise the result is HOLD.
+- No account authorization, order placement, balance access, or automatic trading.
 
-## Telegram commands
+## Backtests
 
-- /start — open the bot and show controls.
-- /scan — scan the first available Deriv instruments using one-minute candles.
-- /best — show the strongest BUY/SELL setup among scanned instruments.
-- /help — help.
+- `/backtest/run` — chronological one-candle historical signal test.
+- `/backtest/durations` — one-minute signal evaluated at 15, 30, 45, 60, 90, 120, 180, 240 and 300 seconds, only where the instrument's Rise/Fall contract limits permit.
+- The expiry test uses historical Deriv candles for indicator history and paginated historical ticks for entry/exit prices.
+- Results are Deriv Synthetic data, not BinoDex OTC results. Past test results are not forecasts.
 
-## Data limits and safety
+## Render deployment
 
-Deriv public market-data endpoints expose active symbols, live ticks and historical candles over WebSocket without account authorization. The bot uses these endpoints read-only. Deriv prices are not BinoDex OTC prices; the strategy and backtests must be evaluated separately on Deriv data. The scanner does not place trades.
+- Build: `pip install -r requirements.txt`
+- Start: `uvicorn main:app --host 0.0.0.0 --port $PORT`
+- Required secret for Telegram: `TELEGRAM_BOT_TOKEN`
+- Optional: `TELEGRAM_WEBHOOK_SECRET`, `MAX_SCAN_ASSETS`, `CANDLE_CACHE_SECONDS`, `DATA_PROVIDER`.
+- `DATA_PROVIDER` defaults to `deriv`. OTCharts is legacy/optional and is not the active feed.
+- The webhook is configured at startup for `https://nebula-trader-site.onrender.com/telegram/webhook`.
 
-A setup score measures indicator confluence; it is not a probability of winning or verified accuracy. Run chronological out-of-sample backtests before relying on signals. The bot does not place trades.
+## Safety and limitations
+
+A setup score is indicator confluence, not a probability of winning. Backtests can be limited by historical data availability, missing ticks, market gaps, and execution assumptions. Accuracy excludes draws and does not by itself establish profitability; payout, spread, latency, and out-of-sample performance matter. Do not treat signals or backtest results as guaranteed income. The application is an analysis tool only and never places trades.
