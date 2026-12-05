@@ -398,7 +398,7 @@ def scan(timeframe: str = Query("1m")):
                 raise RuntimeError("Ключ OTCharts не имеет доступа к книге BinoDex.")
         symbols, _ = get_catalogue()
         if not symbols:
-            raise RuntimeError("OTCharts не вернул доступных инструментов BinoDex.")
+            raise RuntimeError("Deriv не вернул доступных инструментов.") if DATA_PROVIDER == "deriv" else RuntimeError("OTCharts не вернул доступных инструментов BinoDex.")
         results = []
         for item in symbols:
             symbol = item.get("symbol")
@@ -527,7 +527,7 @@ async def process_telegram_update(update):
             return
         if action in ("/start", "/help", "help"):
             tg_send(chat_id,
-                "🧠 <b>NEBULA TRADER</b>\nQuantum AI · аналитика OTC BinoDex\n\n"
+                "🧠 <b>NEBULA TRADER</b>\nQuantum AI · анализ рынков Deriv\n\n"
                 "Команды:\n/scan — сканировать доступные инструменты\n/best — лучший текущий BUY/SELL сетап\n/help — помощь\n\n"
                 "Пока подключён режим анализа без автоматических сделок.",
                 bot_keyboard())
