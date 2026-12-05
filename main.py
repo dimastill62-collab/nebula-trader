@@ -163,21 +163,38 @@ def deriv_candles(symbol, seconds, count=120):
         })
     return {"candles": candles, "open": True, "gaps": {}}
 
-def deriv_tick_history(symbol, count=5000):
-    """Fetch recent public ticks; used to evaluate sub-minute Rise/Fall expiries."""
-    response = deriv_request({
-        "ticks_history": symbol, "end": "latest",
-        "count": max(1000, min(5000, int(count))), "style": "ticks"
-    }, "history", timeout=35)
-    history = response.get("history", {})
-    times = history.get("times", [])
-    prices = history.get("prices", [])
-    ticks = sorted(
-        ((int(ts), float(price)) for ts, price in zip(times, prices)),
-        key=lambda item: item[0]
-    )
+def deriv_tick_history(symbol, count=15000):
+    """Fetch several bounded pages of public ticks, newest to oldest."""
+    target = max(1000, min(15000, int(count)))
+    page_size = 5000
+    collected = {}
+    end = "latest"
+    for _ in range((target + page_size - 1) // page_size):
+        remaining = target - len(collected)
+        if remaining <= 0:
+            break
+        response = deriv_request({
+            "ticks_history": symbol, "end": end,
+            "count": min(page_size, remaining), "style": "ticks"
+        }, "history", timeout=35)
+        history = response.get("history", {})
+        times = history.get("times", []) or []
+        prices = history.get("prices", []) or []
+        page = [(int(ts), float(price)) for ts, price in zip(times, prices)]
+        if not page:
+            break
+        before = len(collected)
+        for ts, price in page:
+            collected[ts] = price
+        if len(collected) == before or len(page) < min(page_size, remaining):
+            break
+        oldest = min(ts for ts, _ in page)
+        if oldest <= 0:
+            break
+        end = str(oldest - 1)
+    ticks = sorted(collected.items())
     if len(ticks) < 100:
-        raise RuntimeError("Deriv вернул слишком мало исторических тиков.")
+        raise RuntimeError("Deriv вернул слишком мало исторических тиков: " + str(len(ticks)))
     return ticks
 
 
@@ -499,7 +516,7 @@ _duration_backtest_state = {
 _duration_backtest_lock = threading.Lock()
 
 
-def run_mass_duration_backtest(max_assets=0, tick_count=5000):
+def run_mass_duration_backtest(max_assets=0, tick_count=15000):
     global _duration_backtest_state
     try:
         if DATA_PROVIDER != "deriv":
@@ -602,12 +619,20 @@ def run_mass_duration_backtest(max_assets=0, tick_count=5000):
                 "Обработано активов: " + str(_duration_backtest_state["assets_done"]) +
                 "/" + str(len(symbols)) + "."
             )
-        _duration_backtest_state["status"] = "completed"
         _duration_backtest_state["finished_at"] = datetime.now(timezone.utc).isoformat()
-        _duration_backtest_state["message"] = (
-            "Бэктест экспираций завершён. Оценка по тикам; ничьи исключены из процента. "
-            "Исторические тики ограничены доступным окном Deriv."
-        )
+        if (_duration_backtest_state.get("assets_total", 0) and
+                _duration_backtest_state.get("errors", 0) >= _duration_backtest_state.get("assets_total", 0)):
+            _duration_backtest_state["status"] = "failed"
+            _duration_backtest_state["message"] = (
+                "Бэктест не состоялся: не удалось обработать ни одного актива. "
+                "Смотрите диагностику ошибок; статистика не является результатом стратегии."
+            )
+        else:
+            _duration_backtest_state["status"] = "completed"
+            _duration_backtest_state["message"] = (
+                "Бэктест экспираций завершён. Оценка по тикам; ничьи исключены из процента. "
+                "Для каждого актива использованы доступные страницы истории Deriv."
+            )
     except Exception as exc:
         _duration_backtest_state["status"] = "failed"
         _duration_backtest_state["finished_at"] = datetime.now(timezone.utc).isoformat()
@@ -719,7 +744,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
 @media(max-width:650px){.grid{grid-template-columns:repeat(2,1fr)}}
 </style><main><h1>NEBULA TRADER · RISE/FALL MASS BACKTEST</h1>
 <p class="muted">Один и тот же сигнал на закрытии минутной свечи оценивается по тикам через 15, 30, 45, 60, 90, 120, 180, 240 и 300 секунд. Для каждого актива учитываются только сроки в его границах Rise/Fall по contracts_for. Это Deriv Synthetic, не BinoDex OTC.</p>
-<div class="panel"><div id="state">Готов к запуску</div><progress id="progress" max="100" value="0"></progress><p class="muted" id="detail">Тест использует до 5 000 последних тиков на актив.</p><button id="start">ЗАПУСТИТЬ МАССОВЫЙ БЭКТЕСТ</button></div>
+<div class="panel"><div id="state">Готов к запуску</div><progress id="progress" max="100" value="0"></progress><p class="muted" id="detail">Тест использует до 15 000 последних тиков на актив (страницы по 5 000).</p><button id="start">ЗАПУСТИТЬ МАССОВЫЙ БЭКТЕСТ</button></div>
 <div class="grid"><div class="stat">Активы<b id="assets">0/0</b></div><div class="stat">Ошибки<b id="errors">0</b></div><div class="stat">Источник<b>Deriv ticks</b></div><div class="stat">Сроки<b>9</b></div></div>
 <div class="panel"><h3>Результаты по экспирации</h3><div style="overflow:auto"><table><thead><tr><th>Экспирация</th><th>Поддерживают активы</th><th>Сигналы</th><th>W</th><th>L</th><th>D</th><th>Точность</th><th>BUY W/L</th><th>SELL W/L</th><th>Макс. серия L</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <div class="panel"><h3>Диагностика ошибок</h3><pre id="errlist" style="white-space:pre-wrap;overflow-wrap:anywhere;color:#ffb6b6">Ожидание диагностики…</pre></div>
@@ -747,7 +772,7 @@ def start_duration_backtest(max_assets: int = Query(0)):
         if _duration_backtest_state.get("status") in ("running", "starting"):
             return JSONResponse(status_code=409, content={"message": "Мультиэкспирационный бэктест уже выполняется.", "status": _duration_backtest_state})
         _duration_backtest_state["status"] = "starting"
-        thread = threading.Thread(target=run_mass_duration_backtest, args=(max_assets, 5000), daemon=True)
+        thread = threading.Thread(target=run_mass_duration_backtest, args=(max_assets, 15000), daemon=True)
         thread.start()
     return {"ok": True, "message": "Массовый бэктест экспираций запущен.", "status": _duration_backtest_state}
 
