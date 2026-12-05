@@ -19,7 +19,7 @@ APP_NAME = "NEBULA TRADER · QUANTUM AI"
 VENUE = "binodex"
 DATA_PROVIDER = os.getenv("DATA_PROVIDER", "deriv").strip().lower()
 DERIV_WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
-MAX_SCAN_ASSETS = max(1, min(122, int(os.getenv("MAX_SCAN_ASSETS", "5"))))
+MAX_SCAN_ASSETS = max(1, min(500, int(os.getenv("MAX_SCAN_ASSETS", "500"))))
 CACHE_SECONDS = max(5, int(os.getenv("CANDLE_CACHE_SECONDS", "30")))
 
 app = FastAPI(title=APP_NAME, version="2.0.0")
@@ -124,11 +124,22 @@ def deriv_request(payload, expected_type, timeout=15):
         ws.close()
 
 def deriv_catalogue():
-    response = deriv_request({"active_symbols": "brief"}, "active_symbols")
+    # CALL and PUT are Deriv's directional Rise/Fall contract types.
+    response = deriv_request({
+        "active_symbols": "full",
+        "contract_type": ["CALL", "PUT"]
+    }, "active_symbols", timeout=30)
     items = response.get("active_symbols", [])
-    # Keep the returned catalogue intact: the public API may omit exchange status fields.
-    available = [x for x in items if isinstance(x, dict) and (x.get("symbol") or x.get("underlying_symbol"))]
-    return available[:MAX_SCAN_ASSETS], len(items)
+    available = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        symbol = item.get("symbol") or item.get("underlying_symbol")
+        if symbol and symbol not in seen:
+            seen.add(symbol)
+            available.append(item)
+    return available[:MAX_SCAN_ASSETS], len(available)
 
 def deriv_candles(symbol, seconds):
     response = deriv_request({
@@ -492,18 +503,22 @@ def quantum_scan(timeframe="1m"):
     return payload
 
 def format_scan(payload, best_only=False):
-    signals = payload["signals"]
-    labels = {"BUY": "🟢 BUY ↑", "SELL": "🔴 SELL ↓", "HOLD": "🟡 HOLD"}
+    all_signals = payload["signals"]
+    candidates = [s for s in all_signals if s.get("signal") in ("BUY", "SELL")]
+    labels = {"BUY": "🟢 BUY ↑", "SELL": "🔴 SELL ↓"}
     if best_only:
-        candidates = [s for s in signals if s.get("signal") in ("BUY", "SELL")]
         if not candidates:
-            return "🧠 <b>QUANTUM AI · NEBULA TRADER</b>\n\nСейчас нет сетапа, прошедшего фильтры. Лучше пропустить сделку, чем выдумывать сигнал."
-        signals = sorted(candidates, key=lambda x: (x.get("score", 0), x.get("adx", 0)), reverse=True)[:1]
+            return "🧠 <b>QUANTUM AI · NEBULA TRADER</b>\\n\\nПроверены все доступные Rise/Fall рынки, но подтверждённого BUY/SELL сейчас нет. Не буду угадывать направление."
+        candidates = sorted(candidates, key=lambda x: (x.get("score", 0), x.get("adx", 0)), reverse=True)[:1]
+    signals = candidates
     lines = ["🧠 <b>NEBULA TRADER · QUANTUM AI</b>",
              "📊 Таймфрейм: <b>" + escape(payload["timeframe"]) + "</b> · Экспирация: 1 свеча",
-             "🔍 Проверено инструментов: <b>" + str(payload["count"]) + "</b>", ""]
+             "🔍 Проверено рынков Rise/Fall: <b>" + str(payload["count"]) + "</b>",
+             "🎯 Подтверждённых сигналов: <b>" + str(len(candidates)) + "</b>", ""]
+    if not signals:
+        return "\\n".join(lines + ["Сейчас нет подтверждённых BUY/SELL. Все рынки проверены; слабые сетапы скрыты, чтобы не выдавать случайное направление."])
     for s in signals:
-        lines.append("<b>" + escape(str(s.get("symbol", "—"))) + "</b>  " + labels.get(s.get("signal"), "🟡 HOLD"))
+        lines.append("<b>" + escape(str(s.get("symbol", "—"))) + "</b>  " + labels.get(s.get("signal"), "—"))
         if s.get("price") is not None:
             lines.append("Цена: <code>" + escape(str(s["price"])) + "</code>")
         lines.append("Сила сетапа: <b>" + escape(str(s.get("score", 0))) + "/6</b> · RSI " +
@@ -511,7 +526,7 @@ def format_scan(payload, best_only=False):
         lines.append(escape(str(s.get("reason", ""))))
         lines.append("")
     lines.append("⚠️ Сила сетапа — не вероятность выигрыша. Это аналитика, не гарантия результата. Автосделок нет.")
-    return "\n".join(lines)
+    return "\\n".join(lines)
 
 async def process_telegram_update(update):
     try:
