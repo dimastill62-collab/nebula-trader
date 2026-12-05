@@ -488,6 +488,42 @@ def run_mass_backtest(timeframe, max_assets, history_count):
         _backtest_state["message"] = "Бэктест остановлен: " + str(exc)[:240]
 
 
+
+@app.get("/backtest/run", response_class=HTMLResponse)
+def backtest_run_page():
+    return HTMLResponse(r"""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NEBULA · Mass Backtest</title><style>
+body{margin:0;background:#080d18;color:#edf4ff;font:15px system-ui;padding:24px}main{max-width:900px;margin:auto}
+h1{font-size:27px}.muted{color:#91a1b8}.panel{background:#111a2a;border:1px solid #24334a;border-radius:15px;padding:18px;margin:14px 0}
+progress{width:100%;height:14px;accent-color:#5ce1f2}button{background:#5ce1f2;color:#07101b;border:0;border-radius:10px;padding:12px 18px;font-weight:800}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.stat{background:#0b1422;padding:12px;border-radius:10px}.stat b{display:block;font-size:23px;margin-top:5px}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;padding:9px;border-bottom:1px solid #24334a}
+@media(max-width:600px){.grid{grid-template-columns:repeat(2,1fr)}}
+</style><main><h1>NEBULA TRADER · MASS BACKTEST</h1>
+<p class="muted">Историческая проверка строгой стратегии на закрытых свечах. Источник данных и рынок будут указаны в результатах. Это тест, не гарантия будущей доходности.</p>
+<div class="panel"><div id="state">Подготовка к запуску…</div><progress id="progress" max="100" value="0"></progress><p class="muted" id="detail">Загружаю тестовую задачу.</p></div>
+<div class="grid">
+<div class="stat">Проверено активов<b id="assets">0/0</b></div><div class="stat">Сигналов<b id="signals">0</b></div>
+<div class="stat">Успешность<b id="accuracy">—</b></div><div class="stat">Ошибки<b id="errors">0</b></div>
+</div>
+<div class="grid"><div class="stat">Победы<b id="wins">0</b></div><div class="stat">Поражения<b id="losses">0</b></div>
+<div class="stat">Ничьи<b id="draws">0</b></div><div class="stat">Макс. серия минусов<b id="streak">0</b></div></div>
+<div class="panel"><h3>Результаты по активам</h3><div style="overflow:auto"><table><thead><tr><th>Актив</th><th>Сигналы</th><th>W</th><th>L</th><th>D</th><th>Успешность</th></tr></thead><tbody id="rows"></tbody></table></div></div>
+<p class="muted" id="note">Экспирация: одна следующая свеча. Вход условно считается по open следующей свечи, выход — по её close. Ничьи не включаются в процент успешности.</p>
+</main><script>
+const $=id=>document.getElementById(id);
+async function start(){try{const r=await fetch('/api/backtest/start?timeframe=1m&history=500',{method:'POST'});const d=await r.json();if(!r.ok&&r.status!==409)throw new Error(d.message||'Не удалось запустить');$('state').textContent=d.message||'Бэктест уже выполняется';poll()}catch(e){$('state').textContent='Ошибка запуска: '+e.message}}
+async function poll(){try{const r=await fetch('/api/backtest/status');const d=await r.json();const pct=d.assets_total?Math.round(d.assets_done/d.assets_total*100):0;
+$('state').textContent=d.status==='completed'?'БЭКТЕСТ ЗАВЕРШЁН':d.status==='failed'?'БЭКТЕСТ ОСТАНОВЛЕН':d.status==='running'?'ИДЁТ МАССОВЫЙ БЭКТЕСТ':'ОЖИДАНИЕ';
+$('progress').value=pct;$('detail').textContent=d.message+' · '+pct+'%';
+$('assets').textContent=d.assets_done+'/'+d.assets_total;$('signals').textContent=d.signals;$('accuracy').textContent=d.accuracy===null?'—':d.accuracy+'%';
+$('errors').textContent=d.errors;$('wins').textContent=d.wins;$('losses').textContent=d.losses;$('draws').textContent=d.draws;$('streak').textContent=d.max_losing_streak;
+$('rows').innerHTML=(d.results||[]).map(x=>'<tr><td>'+x.symbol+'</td><td>'+(x.signals??'—')+'</td><td>'+(x.wins??'—')+'</td><td>'+(x.losses??'—')+'</td><td>'+(x.draws??'—')+'</td><td>'+(x.accuracy===null||x.accuracy===undefined?'—':x.accuracy+'%')+'</td></tr>').join('');
+if(d.status==='running'||d.status==='starting')setTimeout(poll,5000);
+}catch(e){$('detail').textContent='Не удалось обновить статус: '+e.message;setTimeout(poll,8000)}}
+start();
+</script></html>""")
+
 @app.post("/api/backtest/start")
 def start_mass_backtest(timeframe: str = Query("1m"), max_assets: int = Query(0), history: int = Query(500)):
     try:
