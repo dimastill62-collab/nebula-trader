@@ -304,7 +304,7 @@ def analyze_symbol(symbol, timeframe, seconds):
         buy += 1; reasons.append("RSI подтверждает импульс вверх")
     elif 32 < rsi < 50:
         sell += 1; reasons.append("RSI подтверждает импульс вниз")
-    if adx >= 18:
+    if adx >= 15:
         if e9 > e21: buy += 1
         elif e9 < e21: sell += 1
         reasons.append("ADX подтверждает наличие тренда")
@@ -331,29 +331,33 @@ def analyze_symbol(symbol, timeframe, seconds):
     bearish_trend = e9 < e21
     buy_blockers = []
     sell_blockers = []
-    if macd <= 0: buy_blockers.append("MACD не подтверждает рост")
+    # Moderate signal mode: keep EMA direction and candle-opposition guards,
+    # but accept MACD disagreement when price action confirms the move.
+    if macd <= 0 and not (two_bullish or float(last["close"]) > recent_high):
+        buy_blockers.append("MACD отрицательный и нет подтверждения свечами/пробоем")
     if not bullish_trend: buy_blockers.append("EMA-тренд не восходящий")
     if two_bearish: buy_blockers.append("две последние свечи медвежьи")
-    if rsi >= 70: buy_blockers.append("RSI перегрет для входа вверх")
-    if adx < 18: buy_blockers.append("ADX ниже порога тренда")
-    if macd >= 0: sell_blockers.append("MACD не подтверждает снижение")
+    if rsi >= 75: buy_blockers.append("RSI слишком перегрет для входа вверх")
+    if adx < 15: buy_blockers.append("ADX ниже мягкого порога тренда")
+    if macd >= 0 and not (two_bearish or float(last["close"]) < recent_low):
+        sell_blockers.append("MACD положительный и нет подтверждения свечами/пробоем")
     if not bearish_trend: sell_blockers.append("EMA-тренд не нисходящий")
     if two_bullish: sell_blockers.append("две последние свечи бычьи")
-    if rsi <= 30: sell_blockers.append("RSI слишком низкий для входа вниз")
-    if adx < 18: sell_blockers.append("ADX ниже порога тренда")
+    if rsi <= 25: sell_blockers.append("RSI слишком низкий для входа вниз")
+    if adx < 15: sell_blockers.append("ADX ниже мягкого порога тренда")
 
     signal = "HOLD"
     score = max(buy, sell)
-    if buy >= 4 and buy - sell >= 2 and not buy_blockers:
+    if buy >= 3 and buy - sell >= 1 and not buy_blockers:
         signal = "BUY"
-    elif sell >= 4 and sell - buy >= 2 and not sell_blockers:
+    elif sell >= 3 and sell - buy >= 1 and not sell_blockers:
         signal = "SELL"
     if signal == "HOLD":
         explanation = "Сетап отклонён фильтрами. BUY: " + (", ".join(buy_blockers) or "недостаточно голосов") + "; SELL: " + (", ".join(sell_blockers) or "недостаточно голосов") + "."
     elif signal == "BUY":
-        explanation = "Подтверждения: MACD histogram > 0; EMA 9 > EMA 21; нет двух подряд медвежьих свечей; RSI < 70; ADX >= 18. Доп. признаки: " + ("; ".join(reasons[-3:]) or "нет") + "."
+        explanation = "Подтверждения: EMA 9 > EMA 21; нет двух подряд медвежьих свечей; RSI < 75; ADX >= 15; MACD или свечи/пробой подтверждают рост. Доп. признаки: " + ("; ".join(reasons[-3:]) or "нет") + "."
     else:
-        explanation = "Подтверждения: MACD histogram < 0; EMA 9 < EMA 21; нет двух подряд бычьих свечей; RSI > 30; ADX >= 18. Доп. признаки: " + ("; ".join(reasons[-3:]) or "нет") + "."
+        explanation = "Подтверждения: EMA 9 < EMA 21; нет двух подряд бычьих свечей; RSI > 25; ADX >= 15; MACD или свечи/пробой подтверждают снижение. Доп. признаки: " + ("; ".join(reasons[-3:]) or "нет") + "."
     return {
         "symbol": symbol, "signal": signal, "score": score,
         "rsi": round(rsi, 2), "adx": round(adx, 2), "atr": round(atr, 6),
