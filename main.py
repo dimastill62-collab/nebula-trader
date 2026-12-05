@@ -73,7 +73,11 @@ def api_get(path, params=None):
     query = "?" + urllib.parse.urlencode(params or {}) if params else ""
     req = urllib.request.Request(
         "https://otcharts.com" + path + query,
-        headers={"Authorization": "Bearer " + key, "Accept": "application/json"},
+        headers={
+            "Authorization": "Bearer " + key,
+            "Accept": "application/json",
+            "User-Agent": "NEBULA-TRADER/1.0 (OTCharts API client)",
+        },
         method="GET",
     )
     try:
