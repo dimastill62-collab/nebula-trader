@@ -1110,8 +1110,6 @@ def quantum_scan(timeframe="1m"):
     if now - _last_scan_at < 20:
         raise RuntimeError("Сканер работает слишком часто. Подожди 20 секунд и повтори.")
     seconds = timeframe_seconds(timeframe)
-    if not BOT_TOKEN:
-        raise RuntimeError("Telegram bot token is not configured.")
     if DATA_PROVIDER != "deriv":
         venues = cached_get("/v1/venues", ttl=300).get("venues", [])
         book = next((v for v in venues if v.get("id") == VENUE), None)
