@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from html import escape
 import hashlib
 import asyncio
+import websocket
 
 from fastapi import FastAPI, Query, Request, BackgroundTasks
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -16,6 +17,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 APP_NAME = "NEBULA TRADER · QUANTUM AI"
 VENUE = "binodex"
+DATA_PROVIDER = os.getenv("DATA_PROVIDER", "deriv").strip().lower()
+DERIV_WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 MAX_SCAN_ASSETS = max(1, min(122, int(os.getenv("MAX_SCAN_ASSETS", "5"))))
 CACHE_SECONDS = max(5, int(os.getenv("CANDLE_CACHE_SECONDS", "30")))
 
@@ -97,8 +100,55 @@ def cached_get(path, params=None, ttl=CACHE_SECONDS):
     _cache[cache_key] = (now, value)
     return value
 
+def deriv_request(payload, expected_type, timeout=15):
+    """Read-only request to Deriv's public market-data WebSocket."""
+    ws = websocket.create_connection(DERIV_WS_URL, timeout=timeout)
+    try:
+        request_id = int(time.time() * 1000) % 2147483647
+        payload = dict(payload)
+        payload["req_id"] = request_id
+        ws.send(json.dumps(payload))
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            raw = ws.recv()
+            if not raw:
+                continue
+            message = json.loads(raw)
+            if message.get("error"):
+                err = message["error"]
+                raise RuntimeError("Deriv API: " + str(err.get("message", err)))
+            if message.get("req_id") == request_id and message.get("msg_type") == expected_type:
+                return message
+        raise RuntimeError("Deriv API timeout while waiting for " + expected_type)
+    finally:
+        ws.close()
+
+def deriv_catalogue():
+    response = deriv_request({"active_symbols": "brief"}, "active_symbols")
+    items = response.get("active_symbols", [])
+    # Keep symbols that are not explicitly marked as closed/suspended.
+    available = [x for x in items if x.get("exchange_is_open") is not False and x.get("is_trading_suspended") is not True]
+    return available[:MAX_SCAN_ASSETS], len(items)
+
+def deriv_candles(symbol, seconds):
+    response = deriv_request({
+        "ticks_history": symbol, "end": "latest", "count": 120,
+        "style": "candles", "granularity": seconds
+    }, "candles")
+    raw = response.get("candles", [])
+    now = int(time.time())
+    candles = []
+    for item in raw:
+        epoch = int(item.get("epoch", item.get("open_time", 0)))
+        candles.append({
+            "time": epoch, "open": float(item["open"]), "high": float(item["high"]),
+            "low": float(item["low"]), "close": float(item["close"]),
+            "closed": epoch + seconds <= now
+        })
+    return {"candles": candles, "open": True, "gaps": {}}
+
 def timeframe_seconds(value):
-    allowed = {"30s": 30, "1m": 60, "5m": 300, "15m": 900}
+    allowed = {"1m": 60, "5m": 300, "15m": 900}
     if value not in allowed:
         raise ValueError("Недопустимый таймфрейм.")
     return allowed[value]
@@ -192,9 +242,12 @@ def macd_hist(closes):
     return macd_line - signal
 
 def analyze_symbol(symbol, timeframe, seconds):
-    candle_data = cached_get("/v1/candles", {
-        "venue": VENUE, "symbol": symbol, "tf": seconds, "limit": 120
-    })
+    if DATA_PROVIDER == "deriv":
+        candle_data = deriv_candles(symbol, seconds)
+    else:
+        candle_data = cached_get("/v1/candles", {
+            "venue": VENUE, "symbol": symbol, "tf": seconds, "limit": 120
+        })
     if candle_data.get("open") is False:
         return {"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—", "reason": "Инструмент закрыт на стороне BinoDex."}
     candles = candle_data.get("candles", [])
@@ -283,6 +336,8 @@ def health():
     return {"ok": True, "service": "nebula-trader", "engine": "quantum-ai", "time": datetime.now(timezone.utc).isoformat()}
 
 def get_catalogue():
+    if DATA_PROVIDER == "deriv":
+        return deriv_catalogue()
     data = cached_get("/v1/symbols", {"venue": VENUE}, ttl=300)
     symbols = data.get("symbols", [])
     available = [x for x in symbols if x.get("open") is not False]
@@ -290,6 +345,15 @@ def get_catalogue():
 
 @app.get("/api/status")
 def status():
+    if DATA_PROVIDER == "deriv":
+        try:
+            assets, total = get_catalogue()
+            return {"connected": bool(assets), "provider": "Deriv · public market data",
+                    "asset_count": len(assets), "catalogue_total": total,
+                    "message": "Deriv public feed connected. Available symbols: " + str(len(assets)) + ". No account token required for quotes."}
+        except Exception as exc:
+            return {"connected": False, "provider": "Deriv · connection error", "asset_count": 0,
+                    "message": "Deriv feed check failed: " + str(exc)[:220]}
     if not os.getenv("OTCHARTS_API_KEY", "").strip():
         return {"connected": False, "provider": "OTCharts · ключ не задан", "asset_count": 0,
                 "message": "Render не видит OTCHARTS_API_KEY. Добавьте ключ в Environment сервиса nebula-trader-site."}
@@ -325,12 +389,13 @@ def assets():
 def scan(timeframe: str = Query("1m")):
     try:
         seconds = timeframe_seconds(timeframe)
-        if not os.getenv("OTCHARTS_API_KEY", "").strip():
-            raise RuntimeError("Не задан OTCHARTS_API_KEY в Render.")
-        venues = cached_get("/v1/venues", ttl=300).get("venues", [])
-        book = next((v for v in venues if v.get("id") == VENUE), None)
-        if not book or not book.get("open", False):
-            raise RuntimeError("Ключ OTCharts не имеет доступа к книге BinoDex.")
+        if DATA_PROVIDER != "deriv":
+            if not os.getenv("OTCHARTS_API_KEY", "").strip():
+                raise RuntimeError("Не задан OTCHARTS_API_KEY в Render.")
+            venues = cached_get("/v1/venues", ttl=300).get("venues", [])
+            book = next((v for v in venues if v.get("id") == VENUE), None)
+            if not book or not book.get("open", False):
+                raise RuntimeError("Ключ OTCharts не имеет доступа к книге BinoDex.")
         symbols, _ = get_catalogue()
         if not symbols:
             raise RuntimeError("OTCharts не вернул доступных инструментов BinoDex.")
@@ -343,8 +408,9 @@ def scan(timeframe: str = Query("1m")):
                 except Exception as exc:
                     results.append({"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
                                     "reason": "Анализ остановлен: " + str(exc)[:160]})
+        source_label = "Deriv" if DATA_PROVIDER == "deriv" else "OTCharts/BinoDex"
         return {"ok": True, "engine": "Quantum AI", "timeframe": timeframe, "signals": results,
-                "scanned": len(results), "message": "Сканирование завершено по свечам OTCharts/BinoDex. Сила сетапа не является вероятностью выигрыша."}
+                "scanned": len(results), "message": "Сканирование завершено по свечам " + source_label + ". Сила сетапа не является вероятностью выигрыша."}
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"ok": False, "signals": [], "message": str(exc)})
     except Exception as exc:
@@ -400,10 +466,11 @@ def quantum_scan(timeframe="1m"):
     seconds = timeframe_seconds(timeframe)
     if not BOT_TOKEN:
         raise RuntimeError("Telegram bot token is not configured.")
-    venues = cached_get("/v1/venues", ttl=300).get("venues", [])
-    book = next((v for v in venues if v.get("id") == VENUE), None)
-    if not book or not book.get("open", False):
-        raise RuntimeError("OTCharts пока не подтвердил доступ к книге BinoDex для этого API-ключа.")
+    if DATA_PROVIDER != "deriv":
+        venues = cached_get("/v1/venues", ttl=300).get("venues", [])
+        book = next((v for v in venues if v.get("id") == VENUE), None)
+        if not book or not book.get("open", False):
+            raise RuntimeError("OTCharts пока не подтвердил доступ к книге BinoDex для этого API-ключа.")
     symbols, total = get_catalogue()
     if not symbols:
         raise RuntimeError("OTCharts не вернул доступные инструменты BinoDex.")
@@ -510,4 +577,4 @@ async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
 @app.get("/api/bot-status")
 def bot_status():
     return {"telegram_configured": bool(BOT_TOKEN), "webhook_url": WEBHOOK_URL,
-            "market_data_provider": "OTCharts", "venue": VENUE}
+            "market_data_provider": DATA_PROVIDER, "venue": VENUE}
