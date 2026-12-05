@@ -571,6 +571,10 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                     if not signal:
                         continue
                     signal_close_time = int(candles[idx]["time"]) + 60
+                    # Never pair an old candle with the first tick in a newer,
+                    # truncated tick-history window.
+                    if signal_close_time < tick_times[0]:
+                        continue
                     entry_idx = bisect.bisect_left(tick_times, signal_close_time)
                     if entry_idx >= len(tick_times):
                         continue
