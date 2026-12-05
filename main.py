@@ -124,7 +124,7 @@ def deriv_request(payload, expected_type, timeout=15):
         ws.close()
 
 def deriv_catalogue():
-    response = deriv_request({"active_symbols": "brief", "product_type": "basic"}, "active_symbols")
+    response = deriv_request({"active_symbols": "brief"}, "active_symbols")
     items = response.get("active_symbols", [])
     # Keep the returned catalogue intact: the public API may omit exchange status fields.
     available = [x for x in items if isinstance(x, dict) and (x.get("symbol") or x.get("underlying_symbol"))]
@@ -403,7 +403,7 @@ def scan(timeframe: str = Query("1m")):
             raise RuntimeError("Deriv не вернул доступных инструментов.") if DATA_PROVIDER == "deriv" else RuntimeError("OTCharts не вернул доступных инструментов BinoDex.")
         results = []
         for item in symbols:
-            symbol = item.get("symbol")
+            symbol = item.get("symbol") or item.get("underlying_symbol")
             if symbol:
                 try:
                     results.append(analyze_symbol(symbol, timeframe, seconds))
@@ -475,7 +475,7 @@ def quantum_scan(timeframe="1m"):
             raise RuntimeError("OTCharts пока не подтвердил доступ к книге BinoDex для этого API-ключа.")
     symbols, total = get_catalogue()
     if not symbols:
-        raise RuntimeError("OTCharts не вернул доступные инструменты BinoDex.")
+        raise RuntimeError("Deriv не вернул доступные инструменты.") if DATA_PROVIDER == "deriv" else RuntimeError("OTCharts не вернул доступные инструменты BinoDex.")
     results = []
     for item in symbols:
         symbol = item.get("symbol") or item.get("underlying_symbol")
