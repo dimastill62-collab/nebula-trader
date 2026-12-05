@@ -521,10 +521,11 @@ def run_mass_duration_backtest(max_assets=0, tick_count=5000):
         _duration_backtest_state.update({
             "status": "running", "provider": "Deriv public tick history · Synthetic markets",
             "assets_total": len(symbols), "assets_done": 0, "errors": 0,
-            "tick_count_per_asset": tick_count, "ticks_received": 0, "durations": list(stats.values()),
+            "asset_errors": [], "tick_count_per_asset": tick_count, "ticks_received": 0,
+            "durations": list(stats.values()),
             "started_at": datetime.now(timezone.utc).isoformat(),
             "finished_at": None,
-            "message": "Загружаю тики и проверяю каждый сигнал на всех девяти экспирациях."
+            "message": "Загружаю минутные свечи и тики для проверки девяти экспираций."
         })
         for item in symbols:
             symbol = item.get("symbol") or item.get("underlying_symbol")
@@ -537,12 +538,16 @@ def run_mass_duration_backtest(max_assets=0, tick_count=5000):
                 for duration in supported_durations:
                     if duration in stats:
                         stats[duration]["assets_supported"] += 1
+                # Minute candles provide the long indicator history; the tick window
+                # is used only for exact entry/expiry prices. 5,000 ticks often cover
+                # far fewer than 70 minutes on Synthetic indices.
+                candle_data = deriv_candles(symbol, 60, count=500)
+                candles = [c for c in candle_data.get("candles", []) if c.get("closed")]
                 ticks = deriv_tick_history(symbol, tick_count)
-                candles = candles_from_ticks(ticks, 60)
                 tick_times = [x[0] for x in ticks]
                 tick_prices = [x[1] for x in ticks]
-                if len(candles) < 70:
-                    raise RuntimeError("Недостаточно минутных свечей из доступных тиков: " + str(len(candles)))
+                if len(candles) < 120:
+                    raise RuntimeError("Недостаточно закрытых минутных свечей Deriv: " + str(len(candles)))
                 per_asset_streak = {duration: 0 for duration in _DURATION_PRESETS}
                 for idx in range(69, len(candles)):
                     signal = historical_signal(candles[:idx + 1], "1m", 60)
