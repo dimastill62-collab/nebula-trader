@@ -6,8 +6,11 @@ import urllib.parse
 import urllib.request
 import urllib.error
 from datetime import datetime, timezone
+from html import escape
+import hashlib
+import asyncio
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Query, Request, BackgroundTasks
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -269,7 +272,7 @@ def analyze_symbol(symbol, timeframe, seconds):
 
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return PAGE
+    return {"service": "NEBULA TRADER", "mode": "Telegram bot backend", "status": "online"}
 
 @app.get("/api/health")
 def health():
@@ -342,3 +345,165 @@ def scan(timeframe: str = Query("1m")):
         return JSONResponse(status_code=400, content={"ok": False, "signals": [], "message": str(exc)})
     except Exception as exc:
         return JSONResponse(status_code=502, content={"ok": False, "signals": [], "message": str(exc)})
+
+
+# Telegram-only interface. HTTP endpoints are for webhook delivery, not a user-facing website.
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+WEBHOOK_URL = "https://nebula-trader-site.onrender.com/telegram/webhook"
+WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+if not WEBHOOK_SECRET and BOT_TOKEN:
+    WEBHOOK_SECRET = hashlib.sha256(("nebula:" + BOT_TOKEN).encode()).hexdigest()[:48]
+_scan_cache = {}
+_last_scan_at = 0.0
+
+def telegram_api(method, payload):
+    if not BOT_TOKEN:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN is not configured.")
+    body = json.dumps(payload).encode()
+    req = urllib.request.Request(
+        "https://api.telegram.org/bot" + BOT_TOKEN + "/" + method,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as response:
+        result = json.loads(response.read().decode())
+    if not result.get("ok"):
+        raise RuntimeError("Telegram API rejected the request.")
+    return result.get("result")
+
+def tg_send(chat_id, text, reply_markup=None):
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    return telegram_api("sendMessage", payload)
+
+def bot_keyboard():
+    return {"inline_keyboard": [
+        [{"text": "🔎 Сканировать рынок", "callback_data": "scan"},
+         {"text": "🏆 Лучший актив", "callback_data": "best"}],
+        [{"text": "ℹ️ Помощь", "callback_data": "help"}]
+    ]}
+
+def quantum_scan(timeframe="1m"):
+    global _last_scan_at
+    now = time.time()
+    cached = _scan_cache.get(timeframe)
+    if cached and now - cached[0] < 60:
+        return cached[1]
+    if now - _last_scan_at < 20:
+        raise RuntimeError("Сканер работает слишком часто. Подожди 20 секунд и повтори.")
+    seconds = timeframe_seconds(timeframe)
+    if not BOT_TOKEN:
+        raise RuntimeError("Telegram bot token is not configured.")
+    venues = cached_get("/v1/venues", ttl=300).get("venues", [])
+    book = next((v for v in venues if v.get("id") == VENUE), None)
+    if not book or not book.get("open", False):
+        raise RuntimeError("OTCharts пока не подтвердил доступ к книге BinoDex для этого API-ключа.")
+    symbols, total = get_catalogue()
+    if not symbols:
+        raise RuntimeError("OTCharts не вернул доступные инструменты BinoDex.")
+    results = []
+    for item in symbols:
+        symbol = item.get("symbol")
+        if not symbol:
+            continue
+        try:
+            results.append(analyze_symbol(symbol, timeframe, seconds))
+        except Exception as exc:
+            results.append({"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—",
+                            "atr": "—", "reason": "Ошибка анализа: " + str(exc)[:100]})
+    payload = {"signals": results, "count": len(results), "catalogue_total": total, "timeframe": timeframe}
+    _scan_cache[timeframe] = (now, payload)
+    _last_scan_at = now
+    return payload
+
+def format_scan(payload, best_only=False):
+    signals = payload["signals"]
+    labels = {"BUY": "🟢 BUY ↑", "SELL": "🔴 SELL ↓", "HOLD": "🟡 HOLD"}
+    if best_only:
+        candidates = [s for s in signals if s.get("signal") in ("BUY", "SELL")]
+        if not candidates:
+            return "🧠 <b>QUANTUM AI · NEBULA TRADER</b>\n\nСейчас нет сетапа, прошедшего фильтры. Лучше пропустить сделку, чем выдумывать сигнал."
+        signals = sorted(candidates, key=lambda x: (x.get("score", 0), x.get("adx", 0)), reverse=True)[:1]
+    lines = ["🧠 <b>NEBULA TRADER · QUANTUM AI</b>",
+             "📊 Таймфрейм: <b>" + escape(payload["timeframe"]) + "</b> · Экспирация: 1 свеча",
+             "🔍 Проверено инструментов: <b>" + str(payload["count"]) + "</b>", ""]
+    for s in signals:
+        lines.append("<b>" + escape(str(s.get("symbol", "—"))) + "</b>  " + labels.get(s.get("signal"), "🟡 HOLD"))
+        if s.get("price") is not None:
+            lines.append("Цена: <code>" + escape(str(s["price"])) + "</code>")
+        lines.append("Сила сетапа: <b>" + escape(str(s.get("score", 0))) + "/6</b> · RSI " +
+                     escape(str(s.get("rsi", "—"))) + " · ADX " + escape(str(s.get("adx", "—"))))
+        lines.append(escape(str(s.get("reason", ""))))
+        lines.append("")
+    lines.append("⚠️ Сила сетапа — не вероятность выигрыша. Это аналитика, не гарантия результата. Автосделок нет.")
+    return "\n".join(lines)
+
+async def process_telegram_update(update):
+    try:
+        if "callback_query" in update:
+            query = update["callback_query"]
+            telegram_api("answerCallbackQuery", {"callback_query_id": query["id"]})
+            chat_id = query["message"]["chat"]["id"]
+            action = query.get("data", "help")
+        else:
+            message = update.get("message", {})
+            chat = message.get("chat", {})
+            chat_id = chat.get("id")
+            action = (message.get("text") or "/help").split()[0].split("@")[0].lower()
+        if not chat_id:
+            return
+        if action in ("/start", "/help", "help"):
+            tg_send(chat_id,
+                "🧠 <b>NEBULA TRADER</b>\nQuantum AI · аналитика OTC BinoDex\n\n"
+                "Команды:\n/scan — сканировать доступные инструменты\n/best — лучший текущий BUY/SELL сетап\n/help — помощь\n\n"
+                "Пока подключён режим анализа без автоматических сделок.",
+                bot_keyboard())
+            return
+        if action in ("/scan", "scan", "/best", "best"):
+            tg_send(chat_id, "⏳ Quantum AI проверяет свечи и индикаторы. Это может занять некоторое время.")
+            try:
+                payload = await asyncio.to_thread(quantum_scan, "1m")
+                tg_send(chat_id, format_scan(payload, best_only=action in ("/best", "best")), bot_keyboard())
+            except Exception as exc:
+                tg_send(chat_id, "⚠️ Сканирование не выполнено:\n" + escape(str(exc)[:500]), bot_keyboard())
+            return
+        tg_send(chat_id, "Неизвестная команда. Нажми /help.", bot_keyboard())
+    except Exception:
+        return
+
+@app.on_event("startup")
+async def configure_telegram_webhook():
+    if not BOT_TOKEN:
+        print("Telegram bot disabled: TELEGRAM_BOT_TOKEN is not configured.")
+        return
+    try:
+        await asyncio.to_thread(telegram_api, "setWebhook", {
+            "url": WEBHOOK_URL,
+            "secret_token": WEBHOOK_SECRET,
+            "allowed_updates": ["message", "callback_query"],
+            "drop_pending_updates": False
+        })
+        print("Telegram webhook configured.")
+    except Exception as exc:
+        print("Telegram webhook setup failed: " + str(exc)[:180])
+
+@app.post("/telegram/webhook")
+async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
+    if not BOT_TOKEN:
+        return JSONResponse(status_code=503, content={"ok": False, "error": "bot_not_configured"})
+    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not WEBHOOK_SECRET or supplied != WEBHOOK_SECRET:
+        return JSONResponse(status_code=403, content={"ok": False})
+    try:
+        update = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"ok": False})
+    background_tasks.add_task(process_telegram_update, update)
+    return {"ok": True}
+
+@app.get("/api/bot-status")
+def bot_status():
+    return {"telegram_configured": bool(BOT_TOKEN), "webhook_url": WEBHOOK_URL,
+            "market_data_provider": "OTCharts", "venue": VENUE}
