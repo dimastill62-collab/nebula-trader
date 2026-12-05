@@ -322,16 +322,36 @@ def analyze_symbol(symbol, timeframe, seconds):
     elif float(last["close"]) < recent_low:
         sell += 1; reasons.append("пробой локального минимума")
 
+    # Strict directional gates: a high score alone is not enough.
+    # Require MACD + short-term EMA trend to agree, avoid entering against
+    # the last two candles, and skip stretched RSI readings.
+    two_bullish = body > 0 and prev_body > 0
+    two_bearish = body < 0 and prev_body < 0
+    bullish_trend = e9 > e21
+    bearish_trend = e9 < e21
+    buy_blockers = []
+    sell_blockers = []
+    if macd <= 0: buy_blockers.append("MACD не подтверждает рост")
+    if not bullish_trend: buy_blockers.append("EMA-тренд не восходящий")
+    if two_bearish: buy_blockers.append("две последние свечи медвежьи")
+    if rsi >= 70: buy_blockers.append("RSI перегрет для входа вверх")
+    if adx < 18: buy_blockers.append("ADX ниже порога тренда")
+    if macd >= 0: sell_blockers.append("MACD не подтверждает снижение")
+    if not bearish_trend: sell_blockers.append("EMA-тренд не нисходящий")
+    if two_bullish: sell_blockers.append("две последние свечи бычьи")
+    if rsi <= 30: sell_blockers.append("RSI слишком низкий для входа вниз")
+    if adx < 18: sell_blockers.append("ADX ниже порога тренда")
+
     signal = "HOLD"
     score = max(buy, sell)
-    if buy >= 4 and buy - sell >= 2 and adx >= 16:
+    if buy >= 4 and buy - sell >= 2 and not buy_blockers:
         signal = "BUY"
-    elif sell >= 4 and sell - buy >= 2 and adx >= 16:
+    elif sell >= 4 and sell - buy >= 2 and not sell_blockers:
         signal = "SELL"
     if signal == "HOLD":
-        explanation = "Недостаточно согласованных подтверждений (BUY " + str(buy) + "/6, SELL " + str(sell) + "/6)."
+        explanation = "Сетап отклонён фильтрами. BUY: " + (", ".join(buy_blockers) or "недостаточно голосов") + "; SELL: " + (", ".join(sell_blockers) or "недостаточно голосов") + "."
     else:
-        explanation = "; ".join(reasons[-4:]) + "."
+        explanation = "; ".join(reasons[-4:]) + ". Строгие фильтры пройдены."
     return {
         "symbol": symbol, "signal": signal, "score": score,
         "rsi": round(rsi, 2), "adx": round(adx, 2), "atr": round(atr, 6),
