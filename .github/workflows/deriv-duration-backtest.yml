@@ -8,9 +8,9 @@ on:
         required: false
         default: "0"
       tick_count:
-        description: "Historical ticks per asset (max 15000)"
+        description: "Historical ticks per asset (max 30000)"
         required: false
-        default: "15000"
+        default: "30000"
   push:
     branches: [main]
     paths:
@@ -48,7 +48,7 @@ jobs:
         run: |
           python scripts/deriv_duration_backtest.py \
             --max-assets "${{ github.event.inputs.max_assets || '0' }}" \
-            --tick-count "${{ github.event.inputs.tick_count || '15000' }}"
+            --tick-count "${{ github.event.inputs.tick_count || '30000' }}"
       - name: Upload raw JSON and CSV results
         if: always()
         uses: actions/upload-artifact@v4
