@@ -586,6 +586,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
             "finished_at": None,
             "message": "Загружаю минутные свечи и тики для проверки девяти экспираций."
         })
+        asset_results = []
         for item in symbols:
             symbol = item.get("symbol") or item.get("underlying_symbol")
             if not symbol:
@@ -614,6 +615,10 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                 # out-of-sample reporting, not used to tune signal conditions.
                 split_index = max(70, int(len(candles) * 0.70))
                 per_asset_streak = {duration: 0 for duration in _DURATION_PRESETS}
+                asset_stats = {d: {"wins": 0, "losses": 0, "draws": 0,
+                    "by_direction": {"BUY": {"wins": 0, "losses": 0, "draws": 0}, "SELL": {"wins": 0, "losses": 0, "draws": 0}},
+                    "by_period": {"train": {"wins": 0, "losses": 0, "draws": 0}, "test": {"wins": 0, "losses": 0, "draws": 0}}}
+                    for d in supported_durations if d in stats}
                 for idx in range(69, len(candles)):
                     signal = historical_signal(candles[:idx + 1], "1m", 60)
                     if not signal:
@@ -642,18 +647,30 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                         side = bucket["by_direction"][direction]
                         period_stats = bucket["by_period"][period]
                         period_stats["signals"] += 1
+                        asset_bucket = asset_stats[duration]
+                        asset_side = asset_bucket["by_direction"][direction]
+                        asset_period = asset_bucket["by_period"][period]
                         if exit_price == entry_price:
+                            asset_bucket["draws"] += 1
+                            asset_side["draws"] += 1
+                            asset_period["draws"] += 1
                             bucket["draws"] += 1
                             side["draws"] += 1
                             period_stats["draws"] += 1
                             per_asset_streak[duration] = 0
                         elif ((exit_price > entry_price and direction == "BUY") or
                               (exit_price < entry_price and direction == "SELL")):
+                            asset_bucket["wins"] += 1
+                            asset_side["wins"] += 1
+                            asset_period["wins"] += 1
                             bucket["wins"] += 1
                             side["wins"] += 1
                             period_stats["wins"] += 1
                             per_asset_streak[duration] = 0
                         else:
+                            asset_bucket["losses"] += 1
+                            asset_side["losses"] += 1
+                            asset_period["losses"] += 1
                             bucket["losses"] += 1
                             side["losses"] += 1
                             period_stats["losses"] += 1
@@ -662,6 +679,18 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                                 bucket["max_losing_streak"], per_asset_streak[duration]
                             )
                 _duration_backtest_state["ticks_received"] = _duration_backtest_state.get("ticks_received", 0) + len(ticks)
+                for d, values in asset_stats.items():
+                    n = values["wins"] + values["losses"]
+                    test = values["by_period"]["test"]
+                    tn = test["wins"] + test["losses"]
+                    asset_results.append({
+                        "symbol": symbol, "seconds": d,
+                        **{k: values[k] for k in ("wins", "losses", "draws")},
+                        "accuracy": round(100 * values["wins"] / n, 2) if n else None,
+                        "test_signals": tn, "test_wins": test["wins"], "test_losses": test["losses"],
+                        "test_accuracy": round(100 * test["wins"] / tn, 2) if tn else None,
+                        "by_direction": values["by_direction"]
+                    })
             except Exception as exc:
                 detail = str(exc)
                 if "нет экспираций Rise/Fall в диапазоне" in detail:
@@ -702,6 +731,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                     test_ci_lower=test_lower, test_ci_upper=test_upper
                 ))
             _duration_backtest_state["durations"] = _duration_rows
+            _duration_backtest_state["asset_results"] = asset_results
             _duration_backtest_state["message"] = (
                 "Обработано активов: " + str(_duration_backtest_state["assets_done"]) +
                 "/" + str(len(symbols)) + "."
