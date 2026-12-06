@@ -32,6 +32,32 @@ MAX_TRADES_PER_SESSION = 10
 MAX_SESSION_LOSS = 3.0
 MIN_SCORE = 4
 SCAN_INTERVAL_SECONDS = 5
+MAX_SCAN_SYMBOLS = 15
+
+
+def _candidate_symbols(main):
+    """Return a bounded list of currently available Deriv Synthetic indices."""
+    assets, _ = main.get_catalogue()
+    available = set()
+    for item in assets:
+        if not isinstance(item, dict):
+            continue
+        symbol = str(item.get("symbol") or item.get("underlying_symbol") or "").upper()
+        if symbol and (
+            __import__("re").fullmatch(r"(?:CRASH|BOOM)\d+", symbol)
+            or __import__("re").fullmatch(r"R_(?:10|25|50|75|100)", symbol)
+            or __import__("re").fullmatch(r"1HZ(?:10|25|50|75|100)V", symbol)
+        ):
+            available.add(symbol)
+    priority = [
+        "CRASH600", "CRASH500", "CRASH300", "CRASH900", "CRASH1000",
+        "BOOM500", "BOOM300", "BOOM600", "BOOM900", "BOOM1000",
+        "R_10", "R_25", "R_50", "R_75", "R_100",
+        "1HZ10V", "1HZ25V", "1HZ50V", "1HZ75V", "1HZ100V",
+    ]
+    ordered = [symbol for symbol in priority if symbol in available]
+    ordered.extend(sorted(available.difference(ordered)))
+    return ordered[:MAX_SCAN_SYMBOLS]
 
 
 def _utc_now():
@@ -143,7 +169,7 @@ class DemoAutoTrader:
             "status": "disabled",
             "armed": False,
             "account_mode": "DEMO ONLY",
-            "symbol": SYMBOL,
+            "symbol": "MULTI-SYNTHETIC",
             "strategy": STRATEGY,
             "timeframe": TIMEFRAME,
             "duration_seconds": DURATION_SECONDS,
@@ -249,14 +275,24 @@ class DemoAutoTrader:
         if duration_seconds not in (30, 60, 90, 120):
             raise ValueError("Доступные экспирации: 30, 60, 90 или 120 секунд.")
         import main
-        supported = {x["seconds"] for x in main.deriv_rise_fall_durations(SYMBOL).get("durations", [])}
-        if duration_seconds not in supported:
-            raise ValueError("Deriv сейчас не поддерживает выбранную экспирацию для CRASH600.")
+        symbols = _candidate_symbols(main)
+        if not symbols:
+            raise RuntimeError("В каталоге Deriv не найдено поддерживаемых синтетических индексов для Rise/Fall.")
+        supported_symbols = []
+        for candidate in symbols:
+            try:
+                supported = {x["seconds"] for x in main.deriv_rise_fall_durations(candidate).get("durations", [])}
+                if duration_seconds in supported:
+                    supported_symbols.append(candidate)
+            except Exception as duration_error:
+                print("[NEBULA] duration_check_skip=" + candidate + " " + str(duration_error)[:120], flush=True)
+        if not supported_symbols:
+            raise ValueError("Выбранная экспирация не поддерживается ни одним из доступных синтетических индексов.")
         initial_balance, balance_currency = self._validate_demo_connection()
         if stake > initial_balance:
             raise ValueError("Ставка больше текущего баланса DEMO-счёта (" + str(round(initial_balance, 2)) + " " + balance_currency + ").")
         session_loss_limit = round(stake * 3, 2)
-        session_id = nebula_store.create_session(SYMBOL, STRATEGY, TIMEFRAME, stake, balance_currency, initial_balance)
+        session_id = nebula_store.create_session("MULTI-SYNTHETIC", STRATEGY, TIMEFRAME, stake, balance_currency, initial_balance)
         with self.lock:
             self.stop_event.clear()
             self.state.update({
@@ -282,7 +318,7 @@ class DemoAutoTrader:
                 "started_at": _utc_now(),
                 "finished_at": None,
                 "trades": [],
-                "message": "DEMO-режим включён. Ожидаю закрытую минутную свечу CRASH600.",
+                "message": "DEMO-режим включён. Сканирую синтетические индексы Deriv и ищу лучший BUY-сигнал.",
             })
             self.thread = threading.Thread(target=self._run, name="nebula-demo-auto-trader", daemon=True)
             self.thread.start()
@@ -303,53 +339,76 @@ class DemoAutoTrader:
             return self.status()
 
     def _run(self):
-        last_candle_time = None
+        last_candle_times = {}
+        last_batch_scan = 0.0
         consecutive_errors = 0
         try:
             while not self.stop_event.is_set():
                 try:
+                    if time.time() - last_batch_scan < 50:
+                        time.sleep(SCAN_INTERVAL_SECONDS)
+                        continue
+                    last_batch_scan = time.time()
                     import main
                     from strategy_lab import signal_for
-
-                    data = main.deriv_candles(SYMBOL, 60, count=300)
-                    candles = sorted(
-                        (c for c in data.get("candles", []) if c.get("closed")),
-                        key=lambda c: int(c["time"]),
-                    )
-                    if len(candles) < 70:
-                        raise RuntimeError("Недостаточно закрытых свечей для стратегии.")
-                    candle_time = int(candles[-1]["time"])
-                    if candle_time != last_candle_time:
-                        last_candle_time = candle_time
-                        signal = signal_for(candles, STRATEGY)
+                    symbols = _candidate_symbols(main)
+                    if not symbols:
+                        raise RuntimeError("Deriv не вернул подходящие синтетические индексы.")
+                    with self.lock:
+                        chosen_duration = int(self.state["duration_seconds"])
+                        if self.state["active_contract"]:
+                            self.state["message"] = "Открытый DEMO-контракт отслеживается; новые входы запрещены."
+                            continue
+                        self.state["message"] = "Сканирую " + str(len(symbols)) + " синтетических индексов; выбираю лучший BUY…"
+                    candidates = []
+                    checked = 0
+                    errors = []
+                    for symbol in symbols:
+                        if self.stop_event.is_set():
+                            break
+                        try:
+                            data = main.deriv_candles(symbol, 60, count=300)
+                            candles = sorted((c for c in data.get("candles", []) if c.get("closed")), key=lambda c: int(c["time"]))
+                            if len(candles) < 70:
+                                continue
+                            candle_time = int(candles[-1]["time"])
+                            if candle_time == last_candle_times.get(symbol):
+                                continue
+                            last_candle_times[symbol] = candle_time
+                            signal = signal_for(candles, STRATEGY) or {"signal": "HOLD", "score": 0}
+                            direction = str(signal.get("signal", "HOLD")).upper()
+                            score = int(signal.get("score", 0))
+                            checked += 1
+                            print(f"[NEBULA] {symbol} candle={candle_time} signal={direction} score={score}/{MIN_SCORE}", flush=True)
+                            if direction == "BUY" and score >= MIN_SCORE:
+                                durations = main.deriv_rise_fall_durations(symbol).get("durations", [])
+                                if chosen_duration not in {x["seconds"] for x in durations}:
+                                    continue
+                                candidates.append((score, float(signal.get("adx") or 0), symbol, candle_time, signal))
+                        except Exception as symbol_error:
+                            errors.append(symbol + ": " + str(symbol_error)[:100])
+                            print("[NEBULA] asset_scan_skip=" + symbol + " " + str(symbol_error)[:180], flush=True)
+                    with self.lock:
+                        self.state["last_scan_at"] = _utc_now()
+                        best_candidate = max(candidates, key=lambda x: (x[0], x[1])) if candidates else None
+                        self.state["last_signal"] = {
+                            "symbol": best_candidate[2] if best_candidate else "MULTI-SYNTHETIC",
+                            "signal": "BUY" if best_candidate else "HOLD",
+                            "score": best_candidate[0] if best_candidate else 0,
+                            "checked": checked,
+                            "candidates": len(candidates),
+                        }
+                    if best_candidate:
+                        score, adx, symbol, candle_time, signal = best_candidate
                         with self.lock:
-                            self.state["last_scan_at"] = _utc_now()
-                            self.state["last_signal"] = {
-                                "symbol": SYMBOL,
-                                "signal": signal.get("signal") if signal else "HOLD",
-                                "score": signal.get("score") if signal else 0,
-                                "candle_time": candle_time,
-                            }
-                        direction = str(signal.get("signal", "HOLD")).upper() if signal else "HOLD"
-                        score = int(signal.get("score", 0)) if signal else 0
-                        print(f"[NEBULA] {SYMBOL} candle={candle_time} signal={direction} score={score}/{MIN_SCORE}", flush=True)
-                        if direction == "BUY" and score >= MIN_SCORE:
-                            with self.lock:
-                                self.state["message"] = f"Сигнал BUY {score} · проверяю доступность экспирации и DEMO-контракт…"
-                            limits = main.deriv_rise_fall_durations(SYMBOL)
-                            supported = {x["seconds"] for x in limits.get("durations", [])}
-                            with self.lock:
-                                chosen_duration = int(self.state["duration_seconds"])
-                            if chosen_duration not in supported:
-                                raise RuntimeError("CRASH600 сейчас не поддерживает выбранную экспирацию.")
-                            self._execute_demo_trade(signal, candle_time)
-                            consecutive_errors = 0
-                        else:
-                            reason = "разрешён только BUY/CALL" if direction != "BUY" else f"score ниже порога {MIN_SCORE}"
-                            with self.lock:
-                                self.state["message"] = f"Сигнал {direction} {score} · пропущен ({reason}). Жду следующую закрытую минутную свечу."
-                            consecutive_errors = 0
-                    time.sleep(SCAN_INTERVAL_SECONDS)
+                            self.state["message"] = f"Лучший сигнал: {symbol} BUY {score}/6 · открываю одну DEMO-сделку…"
+                        self._execute_demo_trade(signal, candle_time, symbol)
+                        consecutive_errors = 0
+                    else:
+                        detail = (" Ошибок отдельных активов: " + str(len(errors)) + ".") if errors else ""
+                        with self.lock:
+                            self.state["message"] = f"Проверено новых свечей: {checked}/{len(symbols)} · подходящих BUY нет. Жду следующий цикл.{detail}"
+                        consecutive_errors = 0
                 except Exception as exc:
                     consecutive_errors += 1
                     print(f"[NEBULA] scan_error={str(exc)[:240]}", flush=True)
@@ -385,7 +444,7 @@ class DemoAutoTrader:
             except Exception as db_error:
                 print("[NEBULA] history_session_finish_error=" + str(db_error)[:180], flush=True)
 
-    def _execute_demo_trade(self, signal, candle_time):
+    def _execute_demo_trade(self, signal, candle_time, symbol=SYMBOL):
         with self.lock:
             if not self.state["armed"] or self.stop_event.is_set():
                 return
@@ -428,7 +487,7 @@ class DemoAutoTrader:
                 "currency": cfg["currency"],
                 "duration": duration_seconds,
                 "duration_unit": "s",
-                "underlying_symbol": SYMBOL,
+                "underlying_symbol": symbol,
             }, "proposal", timeout=20)
             proposal = proposal_response.get("proposal") or {}
             proposal_id = proposal.get("id")
@@ -445,7 +504,7 @@ class DemoAutoTrader:
                 raise RuntimeError("Deriv не вернул contract_id после покупки.")
             trade = {
                 "contract_id": contract_id,
-                "symbol": SYMBOL,
+                "symbol": symbol,
                 "direction": "BUY",
                 "contract_type": "CALL",
                 "strategy": STRATEGY,
@@ -463,7 +522,8 @@ class DemoAutoTrader:
                 self.state["trades"].append(trade)
                 self.state["trades_this_session"] += 1
                 self.state["last_trade_at"] = trade["opened_at"]
-                self.state["message"] = "DEMO-контракт открыт. Отслеживаю результат до экспирации."
+                self.state["symbol"] = symbol
+                self.state["message"] = "DEMO-контракт открыт на " + symbol + ". Отслеживаю результат до экспирации."
             try:
                 nebula_store.record_open_trade(session_id, trade)
             except Exception as db_error:
