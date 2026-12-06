@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Run the Deriv Synthetic Rise/Fall multi-expiry backtest outside the web dyno."""
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+
+import main
+
+
+def main_cli():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--max-assets", type=int, default=0,
+                        help="0 means all available Deriv Synthetic assets")
+    parser.add_argument("--tick-count", type=int, default=15000)
+    args = parser.parse_args()
+
+    if args.max_assets < 0 or args.tick_count < 1000:
+        parser.error("--max-assets must be >= 0 and --tick-count must be >= 1000")
+
+    os.environ["DATA_PROVIDER"] = "deriv"
+    output_dir = Path("backtest-results")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_json = output_dir / "deriv-duration-backtest.json"
+    output_csv = output_dir / "deriv-duration-backtest.csv"
+
+    try:
+        main.run_mass_duration_backtest(max_assets=args.max_assets, tick_count=args.tick_count)
+        state = main._duration_backtest_state
+    except Exception as exc:
+        state = {
+            "status": "failed",
+            "message": str(exc),
+            "durations": [],
+            "errors": 1,
+        }
+
+    # Persist the full raw result even when some symbols fail.
+    output_json.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    fields = [
+        "seconds", "label", "assets_supported", "signals", "wins", "losses",
+        "draws", "accuracy", "max_losing_streak"
+    ]
+    with output_csv.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(state.get("durations", []))
+
+    print("\n=== DERIV DURATION BACKTEST SUMMARY ===", flush=True)
+    print("Status:", state.get("status"), flush=True)
+    print("Assets:", f'{state.get("assets_done", 0)}/{state.get("assets_total", 0)}', flush=True)
+    print("Errors:", state.get("errors", 0), flush=True)
+    print("Message:", state.get("message", ""), flush=True)
+    for row in state.get("durations", []):
+        print(
+            f'{row.get("label")}: {row.get("wins", 0)}W / '
+            f'{row.get("losses", 0)}L / {row.get("draws", 0)}D; '
+            f'accuracy={row.get("accuracy")}; signals={row.get("signals", 0)}',
+            flush=True,
+        )
+    print("Saved:", output_json, "and", output_csv, flush=True)
+
+    if state.get("status") != "completed":
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main_cli()
