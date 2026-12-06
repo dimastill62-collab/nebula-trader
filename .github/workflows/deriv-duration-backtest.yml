@@ -1,4 +1,4 @@
-name: Deriv Synthetic duration mass backtest
+name: Deriv Synthetic duration mass backtest # persistent runner
 
 on:
   workflow_dispatch:
