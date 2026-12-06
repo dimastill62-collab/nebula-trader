@@ -4,6 +4,7 @@ Live-account endpoints are deliberately rejected. The process starts disarmed
 and only trades after an explicit authenticated start request.
 """
 import json
+import math
 import os
 import sys
 import threading
@@ -26,7 +27,7 @@ TIMEFRAME = "1m"
 DURATION_SECONDS = 120
 STRATEGY = "trend_momentum"
 STAKE = 1.0
-MAX_TRADES_PER_SESSION = 3
+MAX_TRADES_PER_SESSION = 10
 MAX_SESSION_LOSS = 3.0
 MIN_SCORE = 4
 SCAN_INTERVAL_SECONDS = 5
@@ -149,6 +150,9 @@ class DemoAutoTrader:
             "currency": "USD",
             "max_trades_per_session": MAX_TRADES_PER_SESSION,
             "max_session_loss": MAX_SESSION_LOSS,
+            "initial_balance": None,
+            "current_balance": None,
+            "balance_currency": "USD",
             "trades_this_session": 0,
             "wins": 0,
             "losses": 0,
@@ -200,26 +204,56 @@ class DemoAutoTrader:
                 return response
         raise RuntimeError("Таймаут Deriv при ожидании " + expected_type)
 
-    def _validate_demo_connection(self):
-        ws_url = _get_demo_ws_url()
-        ws = websocket.create_connection(ws_url, timeout=15)
+    def _read_demo_balance(self, ws):
+        response = self._ws_call(ws, {"balance": 1}, "balance", timeout=12)
+        item = response.get("balance") or {}
+        amount = float(item.get("balance"))
+        currency = str(item.get("currency") or _credentials()["currency"]).upper()
+        if not math.isfinite(amount) or amount < 0:
+            raise RuntimeError("Deriv вернул некорректный баланс DEMO-счёта.")
+        return amount, currency
+
+    def _fetch_demo_balance(self):
+        ws = websocket.create_connection(_get_demo_ws_url(), timeout=15)
         try:
-            self._ws_call(ws, {"ping": 1}, "ping", timeout=10)
+            return self._read_demo_balance(ws)
         finally:
             ws.close()
 
-    def start(self, supplied_key):
+    def _validate_demo_connection(self):
+        ws = websocket.create_connection(_get_demo_ws_url(), timeout=15)
+        try:
+            self._ws_call(ws, {"ping": 1}, "ping", timeout=10)
+            return self._read_demo_balance(ws)
+        finally:
+            ws.close()
+
+    def start(self, supplied_key, stake=STAKE):
         self._check_control_key(supplied_key)
         with self.lock:
             if self.state["armed"] or self.state["status"] in ("starting", "running", "trading", "stopping"):
                 return self.status()
-        self._validate_demo_connection()
+        try:
+            stake = float(stake)
+        except (TypeError, ValueError):
+            raise ValueError("Укажи корректную сумму ставки.")
+        if not math.isfinite(stake) or stake <= 0 or stake > 1000000:
+            raise ValueError("Ставка должна быть положительным числом не больше 1 000 000.")
+        initial_balance, balance_currency = self._validate_demo_connection()
+        if stake > initial_balance:
+            raise ValueError("Ставка больше текущего баланса DEMO-счёта (" + str(round(initial_balance, 2)) + " " + balance_currency + ").")
+        session_loss_limit = round(stake * 3, 2)
         with self.lock:
             self.stop_event.clear()
             self.state.update({
                 "status": "running",
                 "armed": True,
-                "currency": _credentials()["currency"],
+                "stake": stake,
+                "currency": balance_currency,
+                "balance_currency": balance_currency,
+                "initial_balance": initial_balance,
+                "current_balance": initial_balance,
+                "max_session_loss": session_loss_limit,
                 "trades_this_session": 0,
                 "wins": 0,
                 "losses": 0,
@@ -337,7 +371,7 @@ class DemoAutoTrader:
                 self.state["message"] = "Лимит сделок за сессию достигнут."
                 self.stop_event.set()
                 return
-            if self.state["realized_profit"] <= -MAX_SESSION_LOSS:
+            if self.state["realized_profit"] <= -float(self.state.get("max_session_loss", MAX_SESSION_LOSS)):
                 self.state["status"] = "stopped"
                 self.state["armed"] = False
                 self.state["message"] = "Достигнут лимит убытка за сессию."
@@ -351,13 +385,16 @@ class DemoAutoTrader:
             self.state["message"] = "Получаю цену контракта и открываю DEMO-сделку…"
 
         cfg = _credentials()
+        with self.lock:
+            stake = float(self.state["stake"])
+            cfg["currency"] = self.state["currency"]
         ws_url = _get_demo_ws_url()
         ws = websocket.create_connection(ws_url, timeout=20)
         contract = None
         try:
             proposal_response = self._ws_call(ws, {
                 "proposal": 1,
-                "amount": STAKE,
+                "amount": stake,
                 "basis": "stake",
                 "contract_type": "CALL",
                 "currency": cfg["currency"],
@@ -367,8 +404,8 @@ class DemoAutoTrader:
             }, "proposal", timeout=20)
             proposal = proposal_response.get("proposal") or {}
             proposal_id = proposal.get("id")
-            ask_price = float(proposal.get("ask_price", STAKE))
-            if not proposal_id or ask_price <= 0 or ask_price > STAKE + 0.000001:
+            ask_price = float(proposal.get("ask_price", stake))
+            if not proposal_id or ask_price <= 0 or ask_price > stake + 0.000001:
                 raise RuntimeError("Deriv вернул некорректное предложение или цену выше лимита ставки.")
             buy_response = self._ws_call(ws, {
                 "buy": str(proposal_id),
@@ -417,6 +454,11 @@ class DemoAutoTrader:
 
             profit = float(final_contract.get("profit", 0.0))
             won = profit > 0
+            try:
+                actual_balance, actual_currency = self._fetch_demo_balance()
+            except Exception as balance_error:
+                actual_balance, actual_currency = None, cfg["currency"]
+                print("[NEBULA] balance_refresh_error=" + str(balance_error)[:180], flush=True)
             with self.lock:
                 trade.update({
                     "status": "won" if won else ("lost" if profit < 0 else "draw"),
@@ -425,14 +467,17 @@ class DemoAutoTrader:
                     "exit_price": final_contract.get("exit_tick"),
                 })
                 self.state["realized_profit"] = round(self.state["realized_profit"] + profit, 2)
+                self.state["current_balance"] = round(actual_balance, 2) if actual_balance is not None else round(float(self.state.get("initial_balance") or 0) + self.state["realized_profit"], 2)
+                if actual_balance is not None:
+                    self.state["balance_currency"] = actual_currency
                 if won:
                     self.state["wins"] += 1
                 elif profit < 0:
                     self.state["losses"] += 1
                 self.state["active_contract"] = None
                 self.state["status"] = "running"
-                self.state["message"] = "Контракт закрыт: " + trade["status"].upper() + " · результат " + str(round(profit, 2)) + " " + cfg["currency"]
-                if self.state["realized_profit"] <= -MAX_SESSION_LOSS:
+                self.state["message"] = "Контракт закрыт: " + trade["status"].upper() + " · результат " + str(round(profit, 2)) + " " + cfg["currency"] + " · баланс DEMO " + str(self.state["current_balance"]) + " " + self.state["balance_currency"]
+                if self.state["realized_profit"] <= -float(self.state.get("max_session_loss", MAX_SESSION_LOSS)):
                     self.state["armed"] = False
                     self.state["status"] = "stopped"
                     self.state["message"] += ". Достигнут лимит убытка; автоторговля остановлена."
