@@ -635,6 +635,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                 "Обработано активов: " + str(_duration_backtest_state["assets_done"]) +
                 "/" + str(len(symbols)) + "."
             )
+            print("[duration-backtest] " + _duration_backtest_state["message"], flush=True)
         _duration_backtest_state["finished_at"] = datetime.now(timezone.utc).isoformat()
         if (_duration_backtest_state.get("assets_total", 0) and
                 _duration_backtest_state.get("errors", 0) >= _duration_backtest_state.get("assets_total", 0)):
