@@ -277,6 +277,7 @@ class DemoAutoTrader:
                 "realized_profit": 0.0,
                 "active_contract": None,
                 "last_signal": None,
+                "last_trade_at": None,
                 "last_error": None,
                 "started_at": _utc_now(),
                 "finished_at": None,
