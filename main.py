@@ -1274,6 +1274,74 @@ def scan(timeframe: str = Query("1m")):
 
 
 
+
+@app.get("/auto-trader", response_class=HTMLResponse)
+def auto_trader_page():
+    return HTMLResponse(r"""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NEBULA · Auto Trader DEMO</title><style>
+:root{color-scheme:dark}body{margin:0;background:#080d18;color:#edf4ff;font:15px system-ui;padding:22px}
+main{max-width:850px;margin:auto}.panel{background:#111a2a;border:1px solid #293951;border-radius:15px;padding:18px;margin:14px 0}
+h1{font-size:27px}.muted{color:#91a1b8;line-height:1.55}.status{font-size:20px;font-weight:800;margin:12px 0}
+.badge{display:inline-block;padding:6px 10px;border-radius:8px;background:#12372d;color:#42dda2;font-size:11px;font-weight:800}
+button{border:0;border-radius:10px;padding:13px 18px;font-weight:800;cursor:pointer;margin:8px 8px 0 0}
+.start{background:#54d9ef;color:#06101b}.stop{background:#ff7184;color:#220810}
+input{width:100%;box-sizing:border-box;padding:13px;border-radius:9px;border:1px solid #33445d;background:#0b1422;color:#fff;margin-top:8px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.stat{background:#0b1422;padding:12px;border-radius:10px}.stat b{display:block;font-size:20px;margin-top:5px}
+table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:left;padding:9px;border-bottom:1px solid #293951}
+.warn{border-color:#76572c;background:#211b12;color:#ffd28a}
+@media(max-width:600px){.grid{grid-template-columns:repeat(2,1fr)}}
+</style><main><p><a href="/" style="color:#54d9ef">← NEBULA TRADER</a></p>
+<h1>NEBULA TRADER · AUTO EXECUTION</h1>
+<p class="muted">Автоматическое открытие Rise/Fall на Deriv. Только DEMO-счёт. Реальные счета технически заблокированы в этом модуле.</p>
+<div class="panel warn"><b>Режим безопасности</b><p>CRASH600 · только BUY/CALL · Trend Momentum · 1m анализ · 120 секунд экспирация · ставка 1 USD · максимум 3 сделки за сессию · остановка при суммарном убытке 3 USD. Это ограничения кода, не обещание доходности.</p></div>
+<div class="panel"><div class="badge">DEMO ONLY</div><div class="status" id="state">Проверяем настройки…</div><p class="muted" id="message">Загрузка статуса.</p>
+<div class="grid"><div class="stat">Сделок<b id="trades">0/3</b></div><div class="stat">W / L<b id="wl">0 / 0</b></div><div class="stat">Результат<b id="profit">0.00 USD</b></div></div>
+<p class="muted">Последний сигнал: <b id="signal">—</b><br>Последняя проверка: <span id="scan">—</span><br>Активный контракт: <span id="active">нет</span></p>
+<label for="control">Ключ управления (DERIV_AUTO_TRADER_KEY из Render)</label><input id="control" type="password" autocomplete="off" placeholder="Введи ключ управления">
+<button class="start" id="start">ЗАПУСТИТЬ DEMO-АВТОТОРГОВЛЮ</button><button class="stop" id="stop">ОСТАНОВИТЬ</button>
+<p class="muted" id="config">Проверка конфигурации…</p></div>
+<div class="panel"><h3>История сессии</h3><div style="overflow:auto"><table><thead><tr><th>Время</th><th>Актив</th><th>Сторона</th><th>Ставка</th><th>Результат</th><th>P/L</th><th>Контракт</th></tr></thead><tbody id="history"></tbody></table></div></div>
+<p class="muted">Ключ управления не сохраняется в браузере. Токен Deriv вводить сюда не нужно: он хранится только в Render Environment. Остановка запрещает новые входы; уже открытый контракт отслеживается до закрытия. На бесплатном Render сервис может засыпать, поэтому непрерывная работа не гарантируется.</p>
+</main><script>
+const $=id=>document.getElementById(id);
+function key(){return $('control').value.trim()}
+async function call(path,method='GET'){const headers={};if(method!=='GET')headers['X-Auto-Trader-Key']=key();const r=await fetch(path,{method,headers});const d=await r.json();if(!r.ok)throw Error(d.message||'Ошибка запроса');return d}
+function render(d){$('state').textContent=(d.status||'unknown').toUpperCase()+(d.armed?' · ВКЛЮЧЁН':'');$('message').textContent=d.message||'—';$('trades').textContent=(d.trades_this_session||0)+'/'+(d.max_trades_per_session||3);$('wl').textContent=(d.wins||0)+' / '+(d.losses||0);$('profit').textContent=Number(d.realized_profit||0).toFixed(2)+' '+(d.currency||'USD');$('signal').textContent=d.last_signal?d.last_signal.signal+' · '+d.last_signal.score+'/5':'—';$('scan').textContent=d.last_scan_at||'—';$('active').textContent=d.active_contract?String(d.active_contract.contract_id):'нет';$('config').textContent='Сервер настроен: '+(d.configured?'да':'нет')+' · Администратор включил DEMO-автоторговлю: '+(d.enabled_by_admin?'да':'нет')+' · Режим: DEMO ONLY';$('history').innerHTML=(d.trades||[]).slice().reverse().map(t=>'<tr><td>'+String(t.opened_at||'').replace('T',' ').slice(0,19)+'</td><td>'+t.symbol+'</td><td>'+t.direction+'</td><td>'+t.stake+' '+t.currency+'</td><td>'+t.status+'</td><td>'+(t.profit===null?'—':t.profit+' '+t.currency)+'</td><td>'+t.contract_id+'</td></tr>').join('')}
+async function poll(){try{render(await call('/api/auto-trader/status'))}catch(e){$('message').textContent=e.message}}
+$('start').onclick=async()=>{try{render(await call('/api/auto-trader/start','POST'));poll()}catch(e){$('message').textContent=e.message}};
+$('stop').onclick=async()=>{try{render(await call('/api/auto-trader/stop','POST'));poll()}catch(e){$('message').textContent=e.message}};
+poll();setInterval(poll,5000);
+</script></html>""")
+
+
+@app.get("/api/auto-trader/status")
+def auto_trader_status():
+    from auto_trader import manager
+    return manager.status()
+
+
+@app.post("/api/auto-trader/start")
+def auto_trader_start(request: Request):
+    from auto_trader import manager
+    try:
+        return manager.start(request.headers.get("X-Auto-Trader-Key", ""))
+    except PermissionError as exc:
+        return JSONResponse(status_code=403, content={"message": str(exc)})
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"message": str(exc)[:300]})
+
+
+@app.post("/api/auto-trader/stop")
+def auto_trader_stop(request: Request):
+    from auto_trader import manager
+    try:
+        return manager.stop(request.headers.get("X-Auto-Trader-Key", ""))
+    except PermissionError as exc:
+        return JSONResponse(status_code=403, content={"message": str(exc)})
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"message": str(exc)[:300]})
+
+
 # Telegram bot: read-only commands backed by the same Deriv signal engine.
 _TELEGRAM_SEEN_UPDATES = set()
 _TELEGRAM_WEBHOOK_DEFAULT = "https://nebula-trader-site.onrender.com/telegram/webhook"
