@@ -52,7 +52,7 @@ def record_open_trade(session_id, trade):
 
 
 def settle_trade(contract_id, status, profit, closed_at, exit_price):
-    with _connect() as conn:
+    with _connection() as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 UPDATE nebula_private.trades
@@ -64,7 +64,7 @@ def settle_trade(contract_id, status, profit, closed_at, exit_price):
 def finish_session(session_id, state):
     if not session_id:
         return
-    with _connect() as conn:
+    with _connection() as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 UPDATE nebula_private.sessions
@@ -79,7 +79,7 @@ def finish_session(session_id, state):
 
 
 def history_stats():
-    with _connect() as conn:
+    with _connection() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""
                 SELECT COUNT(*) AS trades,
