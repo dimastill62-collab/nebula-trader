@@ -74,16 +74,21 @@ def main_cli():
     asset_csv = output_dir / "deriv-asset-diagnostics.csv"
     asset_fields = ["symbol", "seconds", "wins", "losses", "draws", "accuracy",
                     "test_signals", "test_wins", "test_losses", "test_accuracy",
-                    "buy_wins", "buy_losses", "sell_wins", "sell_losses"]
+                    "buy_wins", "buy_losses", "sell_wins", "sell_losses",
+                    "test_buy_wins", "test_buy_losses", "test_sell_wins", "test_sell_losses"]
     with asset_csv.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=asset_fields, extrasaction="ignore")
         writer.writeheader()
         for row in state.get("asset_results", []):
             directions = row.get("by_direction", {})
             buy, sell = directions.get("BUY", {}), directions.get("SELL", {})
+            test_directions = row.get("test_by_direction", {})
+            test_buy, test_sell = test_directions.get("BUY", {}), test_directions.get("SELL", {})
             writer.writerow({**row,
                 "buy_wins": buy.get("wins", 0), "buy_losses": buy.get("losses", 0),
-                "sell_wins": sell.get("wins", 0), "sell_losses": sell.get("losses", 0)})
+                "sell_wins": sell.get("wins", 0), "sell_losses": sell.get("losses", 0),
+                "test_buy_wins": test_buy.get("wins", 0), "test_buy_losses": test_buy.get("losses", 0),
+                "test_sell_wins": test_sell.get("wins", 0), "test_sell_losses": test_sell.get("losses", 0)})
 
     print("\n=== DERIV DURATION BACKTEST SUMMARY ===", flush=True)
     print("Status:", state.get("status"), flush=True)
