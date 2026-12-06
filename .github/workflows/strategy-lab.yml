@@ -1,0 +1,43 @@
+name: Deriv Strategy Lab
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/strategy_lab.py"
+      - ".github/workflows/strategy-lab.yml"
+  workflow_dispatch:
+    inputs:
+      max_assets:
+        description: "0 = all available Synthetic markets"
+        required: false
+        default: "0"
+      tick_count:
+        description: "Ticks per market (1000-30000)"
+        required: false
+        default: "15000"
+permissions:
+  contents: read
+jobs:
+  strategy-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run out-of-sample strategy comparison
+        env:
+          MAX_ASSETS: \${{ github.event.inputs.max_assets || '0' }}
+          TICK_COUNT: \${{ github.event.inputs.tick_count || '15000' }}
+        run: python scripts/strategy_lab.py --max-assets "$MAX_ASSETS" --tick-count "$TICK_COUNT"
+      - name: Upload research results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nebula-strategy-lab-results
+          path: backtest-results/strategy-lab*
+          if-no-files-found: warn
+          retention-days: 30
