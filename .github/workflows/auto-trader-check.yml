@@ -1,0 +1,22 @@
+name: Auto Trader Safety Checks
+on:
+  push:
+    branches: [main]
+    paths:
+      - "main.py"
+      - "auto_trader.py"
+      - "scripts/strategy_lab.py"
+      - ".github/workflows/auto-trader-check.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile auto-trader modules
+        run: python -m py_compile main.py auto_trader.py scripts/strategy_lab.py
