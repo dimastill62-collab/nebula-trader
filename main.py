@@ -198,7 +198,9 @@ def deriv_tick_history(symbol, count=15000):
     # Public Deriv ticks_history currently returns at most about 2,000 ticks
     # per response even when a larger count is requested; page at that size.
     page_size = 2000
-    collected = {}
+    # Keep every quote: multiple Deriv ticks can share the same Unix second.
+    # Deduplicating by timestamp would silently discard valid entry/exit ticks.
+    collected = []
     end = "latest"
     for _ in range((target + page_size - 1) // page_size):
         remaining = target - len(collected)
@@ -215,15 +217,14 @@ def deriv_tick_history(symbol, count=15000):
         if not page:
             break
         before = len(collected)
-        for ts, price in page:
-            collected[ts] = price
+        collected.extend(page)
         if len(collected) == before or len(page) < min(page_size, remaining):
             break
         oldest = min(ts for ts, _ in page)
         if oldest <= 0:
             break
         end = str(oldest - 1)
-    ticks = sorted(collected.items())
+    ticks = sorted(collected, key=lambda item: item[0])
     if len(ticks) < 100:
         raise RuntimeError("Deriv вернул слишком мало исторических тиков: " + str(len(ticks)))
     return ticks
