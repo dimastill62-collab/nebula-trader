@@ -1,5 +1,7 @@
 import os
 import json
+import hashlib
+import hmac
 import math
 import re
 import time
@@ -12,7 +14,7 @@ import bisect
 import threading
 import websocket
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Query, Request, BackgroundTasks
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -1184,3 +1186,227 @@ def scan(timeframe: str = Query("1m")):
         return JSONResponse(status_code=400, content={"ok": False, "signals": [], "message": str(exc)})
     except Exception as exc:
         return JSONResponse(status_code=502, content={"ok": False, "signals": [], "message": str(exc)})
+
+
+
+# Telegram bot: read-only commands backed by the same Deriv signal engine.
+_TELEGRAM_SEEN_UPDATES = set()
+_TELEGRAM_WEBHOOK_DEFAULT = "https://nebula-trader-site.onrender.com/telegram/webhook"
+
+def _telegram_token():
+    return os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+
+def _telegram_secret(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
+
+def _telegram_api(method, payload):
+    token = _telegram_token()
+    if not token:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN is not configured.")
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.telegram.org/bot" + token + "/" + method,
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    if not result.get("ok"):
+        raise RuntimeError("Telegram API " + method + " failed: " + str(result.get("description", "unknown error"))[:200])
+    return result.get("result")
+
+def _telegram_send(chat_id, text):
+    try:
+        _telegram_api("sendMessage", {
+            "chat_id": chat_id,
+            "text": text[:4000],
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        })
+    except Exception as exc:
+        print("Telegram sendMessage error:", str(exc)[:240])
+
+def _telegram_timeframe(value):
+    value = (value or "1m").strip().lower()
+    if value not in ("1m", "5m", "15m"):
+        raise ValueError("Таймфрейм должен быть 1m, 5m или 15m.")
+    return value
+
+def _telegram_signal_line(item):
+    direction = item.get("signal", "HOLD")
+    arrow = "🟢 BUY ↑" if direction == "BUY" else "🔴 SELL ↓"
+    return (
+        "<b>" + escape(str(item.get("symbol", "—"))) + "</b> · " + arrow
+        + " · сила " + escape(str(item.get("score", "—"))) + "/6"
+        + "\nЦена: " + escape(str(item.get("price", "—")))
+        + " · RSI: " + escape(str(item.get("rsi", "—")))
+        + " · ADX: " + escape(str(item.get("adx", "—")))
+        + "\n" + escape(str(item.get("reason", "")))[:220]
+    )
+
+def _telegram_run_scan(chat_id, timeframe, best_only=False):
+    try:
+        payload = quantum_scan(timeframe)
+        candidates = [
+            item for item in payload.get("signals", [])
+            if item.get("signal") in ("BUY", "SELL")
+        ]
+        candidates.sort(
+            key=lambda item: (float(item.get("score") or 0), float(item.get("adx") or 0)),
+            reverse=True,
+        )
+        if not candidates:
+            _telegram_send(
+                chat_id,
+                "🔎 <b>NEBULA TRADER</b>\n"
+                "Подтверждённых BUY/SELL сейчас нет. Сканирование не будет угадывать направление.\n"
+                "Проверено инструментов: " + str(payload.get("count", len(payload.get("signals", []))))
+                + "\nТаймфрейм: " + escape(timeframe),
+            )
+            return
+        if best_only:
+            text = "🏆 <b>ЛУЧШИЙ ТЕКУЩИЙ СЕТАП</b>\n" + _telegram_signal_line(candidates[0])
+        else:
+            lines = [
+                "🧠 <b>NEBULA TRADER · SCAN</b>",
+                "Таймфрейм: " + escape(timeframe)
+                + " · Проверено: " + str(payload.get("count", len(payload.get("signals", [])))),
+                "Подтверждённых сигналов: " + str(len(candidates)),
+                "",
+            ]
+            lines.extend(_telegram_signal_line(item) for item in candidates[:10])
+            if len(candidates) > 10:
+                lines.append("\nПоказаны 10 из " + str(len(candidates)) + " сигналов.")
+            text = "\n\n".join(lines)
+        text += "\n\n⚠️ Сила сетапа — не вероятность выигрыша. Только аналитика, без автоматических сделок."
+        _telegram_send(chat_id, text)
+    except Exception as exc:
+        _telegram_send(chat_id, "⚠️ Не удалось выполнить сканирование: " + escape(str(exc)[:500]))
+
+def _telegram_handle_update(update):
+    message = update.get("message") or update.get("edited_message")
+    if not message or not message.get("chat"):
+        return
+    chat_id = message["chat"]["id"]
+    raw = (message.get("text") or "").strip()
+    if not raw.startswith("/"):
+        return
+    parts = raw.split()
+    command = parts[0].split("@", 1)[0].lower()
+    args = parts[1:]
+    if command in ("/start", "/help"):
+        _telegram_send(
+            chat_id,
+            "🧠 <b>NEBULA TRADER · QUANTUM AI</b>\n\n"
+            "Аналитика рынков Deriv Synthetic на публичных рыночных данных.\n\n"
+            "/scan [1m|5m|15m] — сканировать рынки\n"
+            "/best [1m|5m|15m] — лучший текущий BUY/SELL\n"
+            "/signal SYMBOL [1m|5m|15m] — анализ одного инструмента\n"
+            "/markets — доступные инструменты\n"
+            "/help — помощь\n\n"
+            "Режим только для чтения. Бот не подключается к торговому счёту и не открывает сделки.",
+        )
+    elif command in ("/scan", "/best"):
+        try:
+            timeframe = _telegram_timeframe(args[0] if args else "1m")
+        except ValueError as exc:
+            _telegram_send(chat_id, escape(str(exc)))
+            return
+        _telegram_send(chat_id, "⏳ Запустил анализ Deriv Synthetic (" + escape(timeframe) + "). Результат пришлю отдельным сообщением.")
+        _telegram_run_scan(chat_id, timeframe, best_only=(command == "/best"))
+    elif command == "/markets":
+        try:
+            symbols, total = get_catalogue()
+            names = [item.get("symbol") or item.get("underlying_symbol") for item in symbols]
+            names = [name for name in names if name]
+            _telegram_send(
+                chat_id,
+                "📊 <b>Доступные рынки Deriv Synthetic</b>\n"
+                + "Инструментов: " + str(len(names)) + " / " + str(total) + "\n"
+                + escape(", ".join(names[:70]))
+                + ("\n…" if len(names) > 70 else ""),
+            )
+        except Exception as exc:
+            _telegram_send(chat_id, "⚠️ Не удалось получить каталог: " + escape(str(exc)[:400]))
+    elif command == "/signal":
+        if not args:
+            _telegram_send(chat_id, "Использование: <code>/signal 1HZ10V 1m</code>")
+            return
+        symbol = args[0].upper()
+        try:
+            timeframe = _telegram_timeframe(args[1] if len(args) > 1 else "1m")
+            symbols, _ = get_catalogue()
+            allowed = {item.get("symbol") or item.get("underlying_symbol") for item in symbols}
+            if symbol not in allowed:
+                raise ValueError("Инструмент не найден в доступном каталоге Deriv.")
+            result = analyze_symbol(symbol, timeframe, timeframe_seconds(timeframe))
+            if result.get("signal") in ("BUY", "SELL"):
+                _telegram_send(chat_id, "📍 <b>АНАЛИЗ ИНСТРУМЕНТА</b>\n" + _telegram_signal_line(result)
+                               + "\n\nТаймфрейм: " + escape(timeframe)
+                               + "\n⚠️ Сила сетапа не является вероятностью выигрыша.")
+            else:
+                _telegram_send(chat_id, "⏸ <b>" + escape(symbol) + " · HOLD</b>\n"
+                               + escape(str(result.get("reason", "Нет подтверждённого направления.")))
+                               + "\nТаймфрейм: " + escape(timeframe))
+        except Exception as exc:
+            _telegram_send(chat_id, "⚠️ " + escape(str(exc)[:450]))
+    else:
+        _telegram_send(chat_id, "Неизвестная команда. Используй /help.")
+
+@app.post("/telegram/webhook")
+async def telegram_webhook(request: Request, background_tasks: BackgroundTasks):
+    token = _telegram_token()
+    if not token:
+        return JSONResponse(status_code=503, content={"ok": False, "message": "Telegram bot is not configured."})
+    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not hmac.compare_digest(supplied, _telegram_secret(token)):
+        return JSONResponse(status_code=403, content={"ok": False})
+    try:
+        update = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"ok": False})
+    update_id = update.get("update_id")
+    if update_id is not None:
+        if update_id in _TELEGRAM_SEEN_UPDATES:
+            return {"ok": True}
+        _TELEGRAM_SEEN_UPDATES.add(update_id)
+        if len(_TELEGRAM_SEEN_UPDATES) > 2000:
+            _TELEGRAM_SEEN_UPDATES.clear()
+    background_tasks.add_task(_telegram_handle_update, update)
+    return {"ok": True}
+
+@app.get("/api/bot-status")
+def telegram_bot_status():
+    return {
+        "configured": bool(_telegram_token()),
+        "webhook_url": os.getenv("TELEGRAM_WEBHOOK_URL", _TELEGRAM_WEBHOOK_DEFAULT),
+        "mode": "webhook" if _telegram_token() else "disabled",
+        "trading": False,
+    }
+
+@app.on_event("startup")
+def configure_telegram_webhook():
+    token = _telegram_token()
+    if not token:
+        print("Telegram bot disabled: TELEGRAM_BOT_TOKEN is not configured.")
+        return
+    webhook_url = os.getenv("TELEGRAM_WEBHOOK_URL", _TELEGRAM_WEBHOOK_DEFAULT).strip()
+    try:
+        _telegram_api("setWebhook", {
+            "url": webhook_url,
+            "secret_token": _telegram_secret(token),
+            "allowed_updates": ["message"],
+            "drop_pending_updates": False,
+        })
+        _telegram_api("setMyCommands", {"commands": [
+            {"command": "scan", "description": "Сканировать рынки Deriv"},
+            {"command": "best", "description": "Лучший текущий сетап"},
+            {"command": "signal", "description": "Анализ одного инструмента"},
+            {"command": "markets", "description": "Список доступных рынков"},
+            {"command": "help", "description": "Помощь"},
+        ]})
+        print("Telegram webhook configured:", webhook_url)
+    except Exception as exc:
+        print("Telegram webhook configuration failed:", str(exc)[:300])
+
