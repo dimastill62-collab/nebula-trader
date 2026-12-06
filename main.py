@@ -18,6 +18,7 @@ from fastapi import FastAPI, Query, Request, BackgroundTasks
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
+# Deriv duration backtest progress is emitted to stdout for hosted runners.
 APP_NAME = "NEBULA TRADER · QUANTUM AI"
 VENUE = "binodex"
 DATA_PROVIDER = os.getenv("DATA_PROVIDER", "deriv").strip().lower()
