@@ -401,7 +401,7 @@ class DemoAutoTrader:
                     if best_candidate:
                         score, adx, symbol, candle_time, signal = best_candidate
                         with self.lock:
-                            self.state["message"] = f"Лучший сигнал: {symbol} BUY {score}/6 · открываю одну DEMO-сделку…"
+                            self.state["message"] = f"Лучший сигнал: {symbol} BUY {score}/5 · открываю одну DEMO-сделку…"
                         self._execute_demo_trade(signal, candle_time, symbol)
                         consecutive_errors = 0
                     else:
