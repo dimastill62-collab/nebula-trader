@@ -25,6 +25,8 @@ Read-only market analysis service with a web interface, Telegram bot, and histor
 - `/backtest/run` — chronological one-candle historical signal test.
 - `/backtest/durations` — one-minute signal evaluated at 15, 30, 45, 60, 90, 120, 180, 240 and 300 seconds, only where the instrument's Rise/Fall contract limits permit.
 - The expiry test uses historical Deriv candles for indicator history and paginated historical ticks for entry/exit prices.
+- Each instrument is split chronologically: first 70% of candle history is reported as train; the later 30% is reported separately as untouched out-of-sample (OOS) validation. No strategy tuning is performed on the OOS window.
+- Accuracy includes wins and losses only (draws are shown separately); Wilson 95% confidence intervals and BUY/SELL splits are exported to the results CSV/JSON.
 - Results are Deriv Synthetic data, not BinoDex OTC results. Past test results are not forecasts.
 
 ## Render deployment
