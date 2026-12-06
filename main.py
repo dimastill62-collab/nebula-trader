@@ -572,7 +572,8 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
         _duration_backtest_state.update({
             "status": "running", "provider": "Deriv public tick history · Synthetic markets",
             "assets_total": len(symbols), "assets_done": 0, "errors": 0,
-            "asset_errors": [], "tick_count_per_asset": tick_count, "ticks_received": 0,
+            "asset_errors": [], "unsupported_assets": [],
+            "tick_count_per_asset": tick_count, "ticks_received": 0,
             "durations": list(stats.values()),
             "started_at": datetime.now(timezone.utc).isoformat(),
             "finished_at": None,
@@ -643,10 +644,14 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                             )
                 _duration_backtest_state["ticks_received"] = _duration_backtest_state.get("ticks_received", 0) + len(ticks)
             except Exception as exc:
-                _duration_backtest_state["errors"] += 1
-                _duration_backtest_state.setdefault("asset_errors", []).append(
-                    {"symbol": symbol, "error": str(exc)[:180]}
-                )
+                detail = str(exc)
+                if "нет экспираций Rise/Fall в диапазоне" in detail:
+                    _duration_backtest_state.setdefault("unsupported_assets", []).append(symbol)
+                else:
+                    _duration_backtest_state["errors"] += 1
+                    _duration_backtest_state.setdefault("asset_errors", []).append(
+                        {"symbol": symbol, "error": detail[:180]}
+                    )
             _duration_backtest_state["assets_done"] += 1
             def _wilson_interval(wins, losses, z=1.96):
                 n = wins + losses
@@ -684,8 +689,11 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
         else:
             _duration_backtest_state["status"] = "completed"
             _duration_backtest_state["message"] = (
-                "Бэктест экспираций завершён. Оценка по тикам; ничьи исключены из процента. "
-                "Для каждого актива использованы доступные страницы истории Deriv."
+                "Бэктест экспираций завершён. Поддерживаемых активов: " +
+                str(_duration_backtest_state["assets_total"] - len(_duration_backtest_state.get("unsupported_assets", [])) - _duration_backtest_state.get("errors", 0)) +
+                "; без подходящей экспирации: " + str(len(_duration_backtest_state.get("unsupported_assets", []))) +
+                "; ошибок данных: " + str(_duration_backtest_state.get("errors", 0)) +
+                ". Точность рассчитана по тикам без ничьих."
             )
     except Exception as exc:
         _duration_backtest_state["status"] = "failed"
