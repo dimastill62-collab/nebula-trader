@@ -122,7 +122,8 @@ def main_cli():
     if args.max_assets:
         symbols = symbols[:args.max_assets]
     summary = {v: {d: {"train": blank_bucket(), "test": blank_bucket(),
-                       "by_direction": {"BUY": blank_bucket(), "SELL": blank_bucket()}}
+                       "by_direction": {period: {"BUY": blank_bucket(), "SELL": blank_bucket()}
+                                        for period in ("train", "test")}}
                    for d in DURATIONS} for v in VARIANTS}
     asset_rows, errors, unsupported, done = [], [], [], 0
 
@@ -221,7 +222,7 @@ def main_cli():
         v, d = row["variant"], row["seconds"]
         for period in ("train", "test"):
             for direction in ("buy", "sell"):
-                b = summary[v][d]["by_direction"][direction.upper()]
+                b = summary[v][d]["by_direction"][period][direction.upper()]
                 for k in ("signals", "wins", "losses", "draws"):
                     b[k] += row.get(f"{period}_{direction}_{k}", 0)
 
@@ -245,15 +246,17 @@ def main_cli():
                 "test_ci_low": lo, "test_ci_high": hi,
                 "by_direction": item["by_direction"]
             })
-            for direction in ("BUY", "SELL"):
-                b = item["by_direction"][direction]
-                n = b["wins"] + b["losses"]
-                dlo, dhi = wilson(b["wins"], b["losses"])
-                result["direction_totals"].append({
-                    "variant": variant, "seconds": duration, "direction": direction,
-                    **b, "accuracy": round(100*b["wins"]/n, 2) if n else None,
-                    "ci_low": dlo, "ci_high": dhi
-                })
+            for period in ("train", "test"):
+                for direction in ("BUY", "SELL"):
+                    b = item["by_direction"][period][direction]
+                    n = b["wins"] + b["losses"]
+                    dlo, dhi = wilson(b["wins"], b["losses"])
+                    result["direction_totals"].append({
+                        "variant": variant, "seconds": duration, "period": period,
+                        "direction": direction, **b,
+                        "accuracy": round(100*b["wins"]/n, 2) if n else None,
+                        "ci_low": dlo, "ci_high": dhi
+                    })
     out = Path("backtest-results"); out.mkdir(exist_ok=True)
     (out/"strategy-lab.json").write_text(json.dumps({**result,"asset_results":asset_rows},ensure_ascii=False,indent=2),encoding="utf-8")
     fields = ["variant","seconds","train_signals","train_wins","train_losses","train_draws","train_accuracy",
@@ -270,7 +273,7 @@ def main_cli():
     print("\n=== STRATEGY LAB OOS ===",flush=True)
     print("=== DIRECTION OOS ===", flush=True)
     for row in result["direction_totals"]:
-        if row["seconds"] == 30:
+        if row["seconds"] == 30 and row["period"] == "test":
             print(f'{row["variant"]:22s} {row["seconds"]:3d}s {row["direction"]:4s} · '
                   f'{row["accuracy"]}% ({row["wins"]}W/{row["losses"]}L, n={row["wins"]+row["losses"]}) '
                   f'95%CI=[{row["ci_low"]},{row["ci_high"]}]', flush=True)
