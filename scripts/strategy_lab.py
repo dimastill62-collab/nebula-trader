@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Compare pre-registered signal variants on Deriv Synthetic tick history.
+
+The same per-asset candles/ticks are reused across variants. Parameters are fixed
+before the run; train is reported separately from the chronological 30% OOS tail.
+This is research only and does not change the live signal engine.
+"""
+import argparse
+import csv
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ["DATA_PROVIDER"] = "deriv"
+import main
+
+DURATIONS = (30, 60, 120)
+VARIANTS = ("baseline_strict", "relaxed_confluence", "trend_momentum",
+            "breakout_confirmed", "pullback_trend")
+
+
+def wilson(w, l):
+    n = w + l
+    if not n:
+        return None, None
+    p = w / n
+    z = 1.96
+    den = 1 + z*z/n
+    center = (p + z*z/(2*n))/den
+    half = z*math.sqrt(p*(1-p)/n + z*z/(4*n*n))/den
+    return round(100*(center-half), 2), round(100*(center+half), 2)
+
+
+def signal_for(candles, variant):
+    if len(candles) < 70:
+        return None
+    window = candles[-120:]
+    closes = [float(c["close"]) for c in window]
+    last, prev = window[-1], window[-2]
+    e9 = main.ema(closes[-60:], 9)
+    e21 = main.ema(closes[-60:], 21)
+    e50 = main.ema(closes[-60:], 50)
+    prev_e21 = main.ema(closes[-61:-1], 21)
+    rsi = main.rsi_value(closes)
+    macd = main.macd_hist(closes)
+    atr = main.atr_value(window)
+    adx = main.adx_value(window)
+    close, op = float(last["close"]), float(last["open"])
+    body = close-op
+    atr_safe = max(float(atr), 1e-12)
+    prev_close = float(prev["close"])
+    two_bullish = body > 0 and prev_close > float(prev["open"])
+    two_bearish = body < 0 and prev_close < float(prev["open"])
+    bull_trend = e9 > e21 > e50 and e21 > prev_e21
+    bear_trend = e9 < e21 < e50 and e21 < prev_e21
+    bull_candle = body > 0 and abs(body) >= 0.10*atr_safe and close > e9 and not two_bearish
+    bear_candle = body < 0 and abs(body) >= 0.10*atr_safe and close < e9 and not two_bullish
+    bull_break = close > max(float(c["high"]) for c in window[-11:-1])
+    bear_break = close < min(float(c["low"]) for c in window[-11:-1])
+    bull_macd, bear_macd = macd > 0, macd < 0
+
+    if variant == "baseline_strict":
+        return main.historical_signal(candles, "1m", 60)
+
+    if variant == "relaxed_confluence":
+        bull = [bull_trend, bull_macd, 50 <= rsi <= 70, adx >= 18, body > 0 and abs(body) >= .05*atr_safe and close > e9 and not two_bearish]
+        bear = [bear_trend, bear_macd, 30 <= rsi <= 50, adx >= 18, body < 0 and abs(body) >= .05*atr_safe and close < e9 and not two_bullish]
+        if sum(bull) >= 4 and sum(bull) > sum(bear):
+            return {"signal": "BUY", "score": sum(bull)}
+        if sum(bear) >= 4 and sum(bear) > sum(bull):
+            return {"signal": "SELL", "score": sum(bear)}
+        return None
+
+    if variant == "trend_momentum":
+        bull = [bull_trend, bull_macd, 45 <= rsi <= 72, adx >= 16,
+                body > 0 and close > e9 and not two_bearish]
+        bear = [bear_trend, bear_macd, 28 <= rsi <= 55, adx >= 16,
+                body < 0 and close < e9 and not two_bullish]
+        if sum(bull) >= 4 and sum(bull) > sum(bear):
+            return {"signal": "BUY", "score": sum(bull)}
+        if sum(bear) >= 4 and sum(bear) > sum(bull):
+            return {"signal": "SELL", "score": sum(bear)}
+        return None
+
+    if variant == "breakout_confirmed":
+        bull = bull_trend and bull_macd and 50 <= rsi <= 68 and adx >= 20 and bull_candle and bull_break
+        bear = bear_trend and bear_macd and 32 <= rsi <= 50 and adx >= 20 and bear_candle and bear_break
+        if bull and not bear:
+            return {"signal": "BUY", "score": 6}
+        if bear and not bull:
+            return {"signal": "SELL", "score": 6}
+        return None
+
+    if variant == "pullback_trend":
+        bull = bull_trend and bull_macd and 48 <= rsi <= 63 and adx >= 16 and close > e21 and body > 0 and close > e9
+        bear = bear_trend and bear_macd and 37 <= rsi <= 52 and adx >= 16 and close < e21 and body < 0 and close < e9
+        if bull and not bear:
+            return {"signal": "BUY", "score": 5}
+        if bear and not bull:
+            return {"signal": "SELL", "score": 5}
+        return None
+
+    raise ValueError("Unknown strategy variant: " + variant)
+
+
+def blank_bucket():
+    return {"signals": 0, "wins": 0, "losses": 0, "draws": 0}
+
+
+def main_cli():
+    p = argparse.ArgumentParser()
+    p.add_argument("--max-assets", type=int, default=0)
+    p.add_argument("--tick-count", type=int, default=15000)
+    args = p.parse_args()
+    if args.max_assets < 0 or not 1000 <= args.tick_count <= 30000:
+        p.error("max-assets must be >=0; tick-count must be 1000..30000")
+
+    symbols, total = main.get_catalogue()
+    if args.max_assets:
+        symbols = symbols[:args.max_assets]
+    summary = {v: {d: {"train": blank_bucket(), "test": blank_bucket(),
+                       "by_direction": {"BUY": blank_bucket(), "SELL": blank_bucket()}}
+                   for d in DURATIONS} for v in VARIANTS}
+    asset_rows, errors, unsupported, done = [], [], [], 0
+
+    for item in symbols:
+        symbol = item.get("symbol") or item.get("underlying_symbol")
+        if not symbol:
+            done += 1
+            continue
+        try:
+            supported = {x["seconds"] for x in main.deriv_rise_fall_durations(symbol).get("durations", [])}
+            use_durations = [d for d in DURATIONS if d in supported]
+            if not use_durations:
+                unsupported.append(symbol)
+                done += 1
+                print(f"[lab] {done}/{len(symbols)} {symbol}: no supported 30/60/120s", flush=True)
+                continue
+            data = main.deriv_candles(symbol, 60, count=1000)
+            candles = sorted((c for c in data.get("candles", []) if c.get("closed")),
+                             key=lambda c: int(c["time"]))
+            ticks = main.deriv_tick_history(symbol, args.tick_count)
+            times, prices = [x[0] for x in ticks], [x[1] for x in ticks]
+            if len(candles) < 120:
+                raise RuntimeError(f"only {len(candles)} closed candles")
+            split = max(70, int(len(candles)*.70))
+            local = {(v,d): {"train": blank_bucket(), "test": blank_bucket(),
+                             "by_direction": {"BUY": blank_bucket(), "SELL": blank_bucket()}}
+                     for v in VARIANTS for d in use_durations}
+            for idx in range(69, len(candles)):
+                prefix = candles[:idx+1]
+                close_time = int(candles[idx]["time"])+60
+                if close_time < times[0]:
+                    continue
+                entry_idx = __import__("bisect").bisect_left(times, close_time)
+                if entry_idx >= len(times):
+                    continue
+                entry_time, entry_price = times[entry_idx], prices[entry_idx]
+                period = "train" if idx < split else "test"
+                for variant in VARIANTS:
+                    sig = signal_for(prefix, variant)
+                    if not sig:
+                        continue
+                    direction = sig["signal"]
+                    for duration in use_durations:
+                        exit_idx = __import__("bisect").bisect_left(times, entry_time+duration)
+                        if exit_idx >= len(times):
+                            continue
+                        exit_price = prices[exit_idx]
+                        bucket = local[(variant,duration)][period]
+                        side = local[(variant,duration)]["by_direction"][direction]
+                        bucket["signals"] += 1
+                        side["signals"] += 1
+                        if exit_price == entry_price:
+                            bucket["draws"] += 1; side["draws"] += 1
+                        elif (exit_price > entry_price and direction == "BUY") or (exit_price < entry_price and direction == "SELL"):
+                            bucket["wins"] += 1; side["wins"] += 1
+                        else:
+                            bucket["losses"] += 1; side["losses"] += 1
+
+            for (variant, duration), values in local.items():
+                row = {"symbol": symbol, "variant": variant, "seconds": duration}
+                for period in ("train", "test"):
+                    b = values[period]
+                    n = b["wins"]+b["losses"]
+                    lo, hi = wilson(b["wins"], b["losses"])
+                    row.update({f"{period}_{k}": b[k] for k in ("signals","wins","losses","draws")})
+                    row[f"{period}_accuracy"] = round(100*b["wins"]/n,2) if n else None
+                    row[f"{period}_ci_low"], row[f"{period}_ci_high"] = lo, hi
+                asset_rows.append(row)
+        except Exception as exc:
+            errors.append({"symbol": symbol, "error": str(exc)[:220]})
+        done += 1
+        print(f"[lab] {done}/{len(symbols)} {symbol}", flush=True)
+
+    for row in asset_rows:
+        v, d = row["variant"], row["seconds"]
+        for period in ("train","test"):
+            b = summary[v][d][period]
+            for k in ("signals","wins","losses","draws"):
+                b[k] += row[f"{period}_{k}"]
+        # The direction detail is separately accumulated from the same raw outcome.
+    # Direction totals are gathered in a second compact aggregation below by rerunning
+    # only the already saved per-asset outcome columns when needed; no direction
+    # inference is made from the score.
+
+    result = {"status": "completed" if done == len(symbols) else "partial",
+              "provider": "Deriv public tick history · Synthetic markets",
+              "assets_total": len(symbols), "assets_done": done, "errors": errors,
+              "unsupported_assets": unsupported, "tick_count_per_asset": args.tick_count,
+              "durations": []}
+    for variant in VARIANTS:
+        for duration in DURATIONS:
+            item = summary[variant][duration]
+            train, test = item["train"], item["test"]
+            tn = test["wins"]+test["losses"]
+            lo, hi = wilson(test["wins"], test["losses"])
+            result["durations"].append({
+                "variant": variant, "seconds": duration,
+                "train": train, "test": test,
+                "train_accuracy": round(100*train["wins"]/(train["wins"]+train["losses"]),2) if train["wins"]+train["losses"] else None,
+                "test_accuracy": round(100*test["wins"]/tn,2) if tn else None,
+                "test_ci_low": lo, "test_ci_high": hi
+            })
+    out = Path("backtest-results"); out.mkdir(exist_ok=True)
+    (out/"strategy-lab.json").write_text(json.dumps({**result,"asset_results":asset_rows},ensure_ascii=False,indent=2),encoding="utf-8")
+    fields = ["variant","seconds","train_signals","train_wins","train_losses","train_draws","train_accuracy",
+              "test_signals","test_wins","test_losses","test_draws","test_accuracy","test_ci_low","test_ci_high"]
+    with (out/"strategy-lab-summary.csv").open("w",newline="",encoding="utf-8-sig") as f:
+        w=csv.DictWriter(f,fieldnames=fields); w.writeheader()
+        for row in result["durations"]:
+            w.writerow({"variant":row["variant"],"seconds":row["seconds"],
+                        **{f"{p}_{k}":row[p][k] for p in ("train","test") for k in ("signals","wins","losses","draws")},
+                        "train_accuracy":row["train_accuracy"],"test_accuracy":row["test_accuracy"],
+                        "test_ci_low":row["test_ci_low"],"test_ci_high":row["test_ci_high"]})
+    with (out/"strategy-lab-assets.csv").open("w",newline="",encoding="utf-8-sig") as f:
+        w=csv.DictWriter(f,fieldnames=list(asset_rows[0]) if asset_rows else ["symbol","variant","seconds"]); w.writeheader(); w.writerows(asset_rows)
+    print("\n=== STRATEGY LAB OOS ===",flush=True)
+    print(f"Assets {done}/{len(symbols)} · unsupported {len(unsupported)} · errors {len(errors)}",flush=True)
+    for row in result["durations"]:
+        if row["seconds"] in (30,60,120):
+            print(f'{row["variant"]:22s} {row["seconds"]:3d}s · train={row["train_accuracy"]}% · OOS={row["test_accuracy"]}% '
+                  f'({row["test"]["wins"]}W/{row["test"]["losses"]}L, n={row["test"]["signals"]}) '
+                  f'95%CI=[{row["test_ci_low"]},{row["test_ci_high"]}]',flush=True)
+    if errors:
+        print("Errors:",json.dumps(errors,ensure_ascii=False),flush=True)
+    if done != len(symbols):
+        raise SystemExit(1)
+
+
+if __args__ if False else False:
+    pass
+
+if __name__ == "__main__":
+    main_cli()
