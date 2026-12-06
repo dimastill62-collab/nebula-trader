@@ -273,6 +273,7 @@ class DemoAutoTrader:
                 "trades_this_session": 0,
                 "wins": 0,
                 "losses": 0,
+                "draws": 0,
                 "realized_profit": 0.0,
                 "active_contract": None,
                 "last_signal": None,
@@ -513,6 +514,7 @@ class DemoAutoTrader:
                 nebula_store.settle_trade(contract_id, trade["status"], round(profit, 2), trade["closed_at"], trade.get("exit_price"))
             except Exception as db_error:
                 print("[NEBULA] history_settle_write_error=" + str(db_error)[:180], flush=True)
+            with self.lock:
                 if self.state["realized_profit"] <= -float(self.state.get("max_session_loss", MAX_SESSION_LOSS)):
                     self.state["armed"] = False
                     self.state["status"] = "stopped"
