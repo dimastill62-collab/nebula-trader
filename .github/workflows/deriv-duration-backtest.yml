@@ -30,6 +30,7 @@ jobs:
     name: Run read-only Deriv historical backtest
     runs-on: ubuntu-latest
     timeout-minutes: 180
+      # Run on the latest main commit so the standalone runner is included.
     env:
       DATA_PROVIDER: deriv
       PYTHONUNBUFFERED: "1"
