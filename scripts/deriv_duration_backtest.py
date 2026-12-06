@@ -43,12 +43,20 @@ def main_cli():
     output_json.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     fields = [
         "seconds", "label", "assets_supported", "signals", "wins", "losses",
-        "draws", "accuracy", "max_losing_streak"
+        "draws", "accuracy", "ci_lower", "ci_upper", "max_losing_streak",
+        "buy_wins", "buy_losses", "sell_wins", "sell_losses"
     ]
     with output_csv.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
-        writer.writerows(state.get("durations", []))
+        for row in state.get("durations", []):
+            directions = row.get("by_direction", {})
+            buy, sell = directions.get("BUY", {}), directions.get("SELL", {})
+            writer.writerow({
+                **row,
+                "buy_wins": buy.get("wins", 0), "buy_losses": buy.get("losses", 0),
+                "sell_wins": sell.get("wins", 0), "sell_losses": sell.get("losses", 0),
+            })
 
     print("\n=== DERIV DURATION BACKTEST SUMMARY ===", flush=True)
     print("Status:", state.get("status"), flush=True)
@@ -59,7 +67,9 @@ def main_cli():
         print(
             f'{row.get("label")}: {row.get("wins", 0)}W / '
             f'{row.get("losses", 0)}L / {row.get("draws", 0)}D; '
-            f'accuracy={row.get("accuracy")}; signals={row.get("signals", 0)}',
+            f'accuracy={row.get("accuracy")}; '
+            f'95% CI=[{row.get("ci_lower")}, {row.get("ci_upper")}]; '
+            f'signals={row.get("signals", 0)}',
             flush=True,
         )
     print("Saved:", output_json, "and", output_csv, flush=True)
