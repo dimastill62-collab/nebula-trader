@@ -71,6 +71,20 @@ def main_cli():
                 "test_ci_upper": row.get("test_ci_upper"),
             })
 
+    asset_csv = output_dir / "deriv-asset-diagnostics.csv"
+    asset_fields = ["symbol", "seconds", "wins", "losses", "draws", "accuracy",
+                    "test_signals", "test_wins", "test_losses", "test_accuracy",
+                    "buy_wins", "buy_losses", "sell_wins", "sell_losses"]
+    with asset_csv.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=asset_fields)
+        writer.writeheader()
+        for row in state.get("asset_results", []):
+            directions = row.get("by_direction", {})
+            buy, sell = directions.get("BUY", {}), directions.get("SELL", {})
+            writer.writerow({**row,
+                "buy_wins": buy.get("wins", 0), "buy_losses": buy.get("losses", 0),
+                "sell_wins": sell.get("wins", 0), "sell_losses": sell.get("losses", 0)})
+
     print("\n=== DERIV DURATION BACKTEST SUMMARY ===", flush=True)
     print("Status:", state.get("status"), flush=True)
     print("Assets:", f'{state.get("assets_done", 0)}/{state.get("assets_total", 0)}', flush=True)
@@ -90,7 +104,7 @@ def main_cli():
             f'signals={row.get("signals", 0)}',
             flush=True,
         )
-    print("Saved:", output_json, "and", output_csv, flush=True)
+    print("Saved:", output_json, output_csv, "and", asset_csv, flush=True)
 
     if state.get("status") != "completed":
         raise SystemExit(1)
