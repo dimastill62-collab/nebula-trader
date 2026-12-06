@@ -1106,6 +1106,36 @@ def miniapp_signal(symbol: str = Query(...), timeframe: str = Query("1m"),
 def health():
     return {"ok": True, "service": "nebula-trader", "engine": "quantum-ai", "time": datetime.now(timezone.utc).isoformat()}
 
+def quantum_scan(timeframe="1m"):
+    """Run the same read-only candle analysis used by the public scan endpoint."""
+    seconds = timeframe_seconds(timeframe)
+    if DATA_PROVIDER != "deriv":
+        if not os.getenv("OTCHARTS_API_KEY", "").strip():
+            raise RuntimeError("Не задан OTCHARTS_API_KEY в Render.")
+        venues = cached_get("/v1/venues", ttl=300).get("venues", [])
+        book = next((v for v in venues if v.get("id") == VENUE), None)
+        if not book or not book.get("open", False):
+            raise RuntimeError("Ключ OTCharts не имеет доступа к книге BinoDex.")
+    symbols, total = get_catalogue()
+    if not symbols:
+        raise RuntimeError("Deriv не вернул доступных инструментов." if DATA_PROVIDER == "deriv" else "OTCharts не вернул доступных инструментов BinoDex.")
+    results = []
+    for item in symbols:
+        symbol = item.get("symbol") or item.get("underlying_symbol")
+        if not symbol:
+            continue
+        try:
+            results.append(analyze_symbol(symbol, timeframe, seconds))
+        except Exception as exc:
+            results.append({
+                "symbol": symbol, "signal": "HOLD", "score": 0,
+                "rsi": "—", "adx": "—", "atr": "—",
+                "reason": "Анализ остановлен: " + str(exc)[:160],
+            })
+    return {"ok": True, "timeframe": timeframe, "count": len(results),
+            "catalogue_total": total, "signals": results}
+
+
 def get_catalogue():
     if DATA_PROVIDER == "deriv":
         return deriv_catalogue()
