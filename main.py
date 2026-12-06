@@ -1471,6 +1471,29 @@ def telegram_bot_status():
     }
 
 @app.on_event("startup")
+def auto_start_duration_backtest_for_target_deploy():
+    # One-shot launch only on the exact deployment explicitly selected in Render.
+    target_commit = os.getenv("AUTO_START_DURATION_BACKTEST_COMMIT", "").strip()
+    deployed_commit = os.getenv("RENDER_GIT_COMMIT", "").strip()
+    marker = "/tmp/nebula_duration_backtest_autostarted"
+    if not target_commit or not deployed_commit.startswith(target_commit):
+        return
+    if os.path.exists(marker):
+        return
+    try:
+        with open(marker, "w", encoding="utf-8") as handle:
+            handle.write(deployed_commit)
+        print("[duration-backtest] Автозапуск полного теста для целевого деплоя.", flush=True)
+        threading.Thread(
+            target=run_mass_duration_backtest,
+            kwargs={"max_assets": 0, "tick_count": 15000},
+            daemon=True
+        ).start()
+    except Exception as exc:
+        print("[duration-backtest] Ошибка автозапуска: " + str(exc)[:180], flush=True)
+
+
+@app.on_event("startup")
 def configure_telegram_webhook():
     token = _telegram_token()
     if not token:
