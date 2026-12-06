@@ -9,6 +9,7 @@ from pathlib import Path
 
 # Make the repository root importable when this file is executed from scripts/.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ["DATA_PROVIDER"] = "deriv"
 import main
 
 
@@ -22,7 +23,6 @@ def main_cli():
     if args.max_assets < 0 or args.tick_count < 1000:
         parser.error("--max-assets must be >= 0 and --tick-count must be >= 1000")
 
-    os.environ["DATA_PROVIDER"] = "deriv"
     output_dir = Path("backtest-results")
     output_dir.mkdir(parents=True, exist_ok=True)
     output_json = output_dir / "deriv-duration-backtest.json"
