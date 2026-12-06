@@ -297,11 +297,13 @@ def deriv_rise_fall_durations(symbol):
             continue
     if not bounds:
         raise RuntimeError("Deriv не сообщил допустимые границы экспирации Rise/Fall.")
-    minimum = min(x[0] for x in bounds)
-    maximum = min(300, max(x[1] for x in bounds))
-    if minimum > maximum:
+    # A preset is supported only if at least one actual CALL/PUT contract
+    # range contains it; do not infer availability from a broad min/max envelope.
+    choices = [preset for preset in _DURATION_PRESETS
+               if any(low <= preset <= high for low, high in bounds)]
+    if not choices:
         raise RuntimeError("Для этого инструмента нет экспираций Rise/Fall в диапазоне 15 секунд — 5 минут.")
-    choices = [x for x in _DURATION_PRESETS if minimum <= x <= maximum]
+    minimum, maximum = min(choices), max(choices)
     if not choices:
         raise RuntimeError("Для этого инструмента нет доступных экспираций в диапазоне 15 секунд — 5 минут.")
     result = {"symbol": symbol, "min_seconds": minimum, "max_seconds": maximum,
@@ -566,6 +568,10 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                 "by_direction": {
                     "BUY": {"wins": 0, "losses": 0, "draws": 0},
                     "SELL": {"wins": 0, "losses": 0, "draws": 0}
+                },
+                "by_period": {
+                    "train": {"signals": 0, "wins": 0, "losses": 0, "draws": 0},
+                    "test": {"signals": 0, "wins": 0, "losses": 0, "draws": 0}
                 }
             } for duration in _DURATION_PRESETS
         }
@@ -600,6 +606,9 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                 tick_prices = [x[1] for x in ticks]
                 if len(candles) < 120:
                     raise RuntimeError("Недостаточно закрытых минутных свечей Deriv: " + str(len(candles)))
+                # Chronological 70/30 split; the later 30% is untouched
+                # out-of-sample reporting, not used to tune signal conditions.
+                split_index = max(70, int(len(candles) * 0.70))
                 per_asset_streak = {duration: 0 for duration in _DURATION_PRESETS}
                 for idx in range(69, len(candles)):
                     signal = historical_signal(candles[:idx + 1], "1m", 60)
@@ -616,6 +625,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                     entry_time = tick_times[entry_idx]
                     entry_price = tick_prices[entry_idx]
                     direction = signal["signal"]
+                    period = "train" if idx < split_index else "test"
                     for duration in _DURATION_PRESETS:
                         if duration not in supported_durations:
                             continue
@@ -626,18 +636,23 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                         bucket = stats[duration]
                         bucket["signals"] += 1
                         side = bucket["by_direction"][direction]
+                        period_stats = bucket["by_period"][period]
+                        period_stats["signals"] += 1
                         if exit_price == entry_price:
                             bucket["draws"] += 1
                             side["draws"] += 1
+                            period_stats["draws"] += 1
                             per_asset_streak[duration] = 0
                         elif ((exit_price > entry_price and direction == "BUY") or
                               (exit_price < entry_price and direction == "SELL")):
                             bucket["wins"] += 1
                             side["wins"] += 1
+                            period_stats["wins"] += 1
                             per_asset_streak[duration] = 0
                         else:
                             bucket["losses"] += 1
                             side["losses"] += 1
+                            period_stats["losses"] += 1
                             per_asset_streak[duration] += 1
                             bucket["max_losing_streak"] = max(
                                 bucket["max_losing_streak"], per_asset_streak[duration]
@@ -666,11 +681,21 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
             _duration_rows = []
             for x in stats.values():
                 lower, upper = _wilson_interval(x["wins"], x["losses"])
+                train = x["by_period"]["train"]
+                test = x["by_period"]["test"]
+                train_lower, train_upper = _wilson_interval(train["wins"], train["losses"])
+                test_lower, test_upper = _wilson_interval(test["wins"], test["losses"])
                 _duration_rows.append(dict(
                     x,
                     accuracy=round(100 * x["wins"] / (x["wins"] + x["losses"]), 2)
                         if x["wins"] + x["losses"] else None,
-                    ci_lower=lower, ci_upper=upper
+                    ci_lower=lower, ci_upper=upper,
+                    train_accuracy=round(100 * train["wins"] / (train["wins"] + train["losses"]), 2)
+                        if train["wins"] + train["losses"] else None,
+                    train_ci_lower=train_lower, train_ci_upper=train_upper,
+                    test_accuracy=round(100 * test["wins"] / (test["wins"] + test["losses"]), 2)
+                        if test["wins"] + test["losses"] else None,
+                    test_ci_lower=test_lower, test_ci_upper=test_upper
                 ))
             _duration_backtest_state["durations"] = _duration_rows
             _duration_backtest_state["message"] = (
