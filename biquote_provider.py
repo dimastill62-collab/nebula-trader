@@ -56,7 +56,7 @@ def catalogue(limit=100):
             "source": row.get("source"),
             "open": bool(row.get("hasData", False)),
         })
-    result.sort(key=lambda item: (str(item.get("type") or ""), item["symbol"]))
+    result.sort(key=lambda item: (not item["open"], str(item.get("type") or ""), item["symbol"]))
     return result[:max(1, int(limit))], len(result)
 
 
