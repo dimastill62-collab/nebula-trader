@@ -149,7 +149,10 @@ def deriv_catalogue():
         if not isinstance(item, dict):
             continue
         symbol = item.get("symbol") or item.get("underlying_symbol")
-        if symbol and symbol not in seen:
+        # Keep this project strictly on Deriv Synthetic markets.
+        # OTC_* symbols belong to a different OTC catalogue and are not part
+        # of the Synthetic Rise/Fall validation universe.
+        if symbol and not symbol.startswith("OTC_") and symbol not in seen:
             seen.add(symbol)
             available.append(item)
     return available[:MAX_SCAN_ASSETS], len(available)
@@ -627,11 +630,26 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                     {"symbol": symbol, "error": str(exc)[:180]}
                 )
             _duration_backtest_state["assets_done"] += 1
-            _duration_backtest_state["durations"] = [
-                dict(x, accuracy=round(100 * x["wins"] / (x["wins"] + x["losses"]), 2)
-                     if x["wins"] + x["losses"] else None)
-                for x in stats.values()
-            ]
+            def _wilson_interval(wins, losses, z=1.96):
+                n = wins + losses
+                if not n:
+                    return None, None
+                p = wins / n
+                den = 1 + z * z / n
+                center = (p + z * z / (2 * n)) / den
+                half = z * math.sqrt((p * (1 - p) / n) + (z * z / (4 * n * n))) / den
+                return round(100 * (center - half), 2), round(100 * (center + half), 2)
+
+            _duration_rows = []
+            for x in stats.values():
+                lower, upper = _wilson_interval(x["wins"], x["losses"])
+                _duration_rows.append(dict(
+                    x,
+                    accuracy=round(100 * x["wins"] / (x["wins"] + x["losses"]), 2)
+                        if x["wins"] + x["losses"] else None,
+                    ci_lower=lower, ci_upper=upper
+                ))
+            _duration_backtest_state["durations"] = _duration_rows
             _duration_backtest_state["message"] = (
                 "Обработано активов: " + str(_duration_backtest_state["assets_done"]) +
                 "/" + str(len(symbols)) + "."
