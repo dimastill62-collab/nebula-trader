@@ -13,6 +13,7 @@ import bisect
 import asyncio
 import threading
 import websocket
+import biquote_provider
 
 from fastapi import FastAPI, Query, Request, BackgroundTasks
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -21,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 # Deriv duration backtest progress is emitted to stdout for hosted runners.
 APP_NAME = "NEBULA TRADER · QUANTUM AI"
 VENUE = "binodex"
-DATA_PROVIDER = os.getenv("DATA_PROVIDER", "deriv").strip().lower()
+DATA_PROVIDER = os.getenv("DATA_PROVIDER", "biquote").strip().lower()
 DERIV_WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 MAX_SCAN_ASSETS = max(1, min(500, int(os.getenv("MAX_SCAN_ASSETS", "500"))))
 CACHE_SECONDS = max(5, int(os.getenv("CANDLE_CACHE_SECONDS", "30")))
@@ -56,16 +57,16 @@ footer{padding:28px 2px;color:#65738a;font-size:10px;display:flex;justify-conten
 @media(max-width:480px){.topright .hide{display:none}.statusbox{width:100%}}
 </style></head><body><main class="shell">
 <header class="top"><div class="brand"><div class="logo">N</div><div>NEBULA TRADER<small>POWERED BY QUANTUM AI</small></div></div><div class="topright"><span class="hide">MARKET INTELLIGENCE</span><span class="live"><i class="dot"></i><span id="feedLabel">CHECKING FEED</span></span></div></header>
-<section class="hero"><div><div class="eyebrow">QUANTUM AI / SIGNAL ENGINE 01</div><h1>See the market.<br><span style="color:var(--cyan)">Read the move.</span></h1><p>Аналитический агент для рынков Deriv Synthetic. Проверяет минутные свечи и историю тиков. Только аналитика — без автоматических сделок. Проверяет свечи, тренд, импульс и волатильность. Только реальные данные и объяснимые сигналы — без автоматических сделок.</p></div><div class="statusbox"><span>DATA CONNECTION</span><strong id="connection">Проверяем Deriv…</strong></div></section>
-<section class="grid"><div class="panel"><div class="panelhead"><h2>MARKET SCANNER / DERIV SYNTHETIC</h2><span class="sub" id="assetCount">— instruments</span></div>
+<section class="hero"><div><div class="eyebrow">QUANTUM AI / SIGNAL ENGINE 01</div><h1>See the market.<br><span style="color:var(--cyan)">Read the move.</span></h1><p>Аналитический агент для реальных рынков Forex, Crypto, Metals и Indices. Использует бесплатные публичные котировки biquote и исторические свечи. Только аналитика — без автоматических сделок. Проверяет тренд, импульс и волатильность.</p></div><div class="statusbox"><span>DATA CONNECTION</span><strong id="connection">Проверяем Deriv…</strong></div></section>
+<section class="grid"><div class="panel"><div class="panelhead"><h2>MARKET SCANNER / FREE MARKET DATA</h2><span class="sub" id="assetCount">— instruments</span></div>
 <div class="panelhead" style="margin:22px 0 10px"><h2>TIMEFRAME</h2><span class="sub">Свечи рынка</span></div><div class="controls"><button class="tf active" data-tf="1m">1 MIN</button><button class="tf" data-tf="5m">5 MIN</button><button class="tf" data-tf="15m">15 MIN</button></div>
-<button class="scan" id="scan" disabled>RUN QUANTUM AI SCAN</button><div class="notice" id="notice">Используются данные Deriv Synthetic. Сигналы не создаются при устаревшей истории, пропусках или недостатке данных.</div><div class="results" id="results"></div></div>
-<aside class="panel"><div class="panelhead"><h2>AGENT STATUS</h2><span class="sub">READ ONLY</span></div><div class="metric"><span>QUOTE PROVIDER</span><b id="provider">Deriv · проверка</b></div><div class="metric"><span>AVAILABLE ASSETS</span><b class="muted" id="assetsValue">—</b></div><div class="metric"><span>ANALYSIS MODEL</span><b>EMA · RSI · MACD · ADX · ATR</b></div><div class="metric"><span>DECISION POLICY</span><b>Confluence scoring</b></div><div class="metric"><span>EXECUTION MODE</span><b style="color:var(--green)">NO AUTO-TRADING</b></div></aside></section>
-<section class="bottom"><div class="mini"><b>01 / VERIFIED INPUTS</b><p>Расчёты выполняются на исторических данных Deriv Synthetic. Нет достоверных данных — нет сигнала. Нет данных — нет сигнала.</p></div><div class="mini"><b>02 / EXPLAINABLE DECISIONS</b><p>Каждый BUY/SELL сопровождается оценкой совпадения индикаторов и объяснением условий.</p></div><div class="mini"><b>03 / HONEST STATISTICS</b><p>Сила сетапа не является вероятностью выигрыша. Точность можно оценить только отдельным тестированием.</p></div></section>
+<button class="scan" id="scan" disabled>RUN QUANTUM AI SCAN</button><div class="notice" id="notice">Используются бесплатные публичные котировки biquote. Сигналы не создаются при устаревшей истории, пропусках или недостатке данных.</div><div class="results" id="results"></div></div>
+<aside class="panel"><div class="panelhead"><h2>AGENT STATUS</h2><span class="sub">READ ONLY</span></div><div class="metric"><span>QUOTE PROVIDER</span><b id="provider">biquote · проверка</b></div><div class="metric"><span>AVAILABLE ASSETS</span><b class="muted" id="assetsValue">—</b></div><div class="metric"><span>ANALYSIS MODEL</span><b>EMA · RSI · MACD · ADX · ATR</b></div><div class="metric"><span>DECISION POLICY</span><b>Confluence scoring</b></div><div class="metric"><span>EXECUTION MODE</span><b style="color:var(--green)">NO AUTO-TRADING</b></div></aside></section>
+<section class="bottom"><div class="mini"><b>01 / VERIFIED INPUTS</b><p>Расчёты выполняются на публичных индикативных котировках реального рынка. Нет достоверных данных — нет сигнала.</p></div><div class="mini"><b>02 / EXPLAINABLE DECISIONS</b><p>Каждый BUY/SELL сопровождается оценкой совпадения индикаторов и объяснением условий.</p></div><div class="mini"><b>03 / HONEST STATISTICS</b><p>Сила сетапа не является вероятностью выигрыша. Точность можно оценить только отдельным тестированием.</p></div></section>
 <footer><span>NEBULA TRADER · QUANTUM AI © 2026</span><span>Independent analytical tool · Not investment advice</span></footer>
 </main><script>
 function esc(v){return String(v??'').replace(/[&<>\"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[ch]));}\nlet timeframe='1m';document.querySelectorAll('.tf').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tf').forEach(x=>x.classList.remove('active'));b.classList.add('active');timeframe=b.dataset.tf}));
-async function status(){try{const r=await fetch('/api/status');const d=await r.json();document.getElementById('connection').textContent=d.connected?'Deriv Synthetic · доступен':'Источник не подтверждён';document.getElementById('provider').textContent=d.provider;document.getElementById('feedLabel').textContent=d.connected?'FEED READY':'FEED OFFLINE';document.getElementById('scan').disabled=!d.connected;document.getElementById('notice').textContent=d.message;document.getElementById('assetCount').textContent=d.asset_count+' instruments';document.getElementById('assetsValue').textContent=d.asset_count}catch(e){document.getElementById('connection').textContent='API недоступен'}}
+async function status(){try{const r=await fetch('/api/status');const d=await r.json();document.getElementById('connection').textContent=d.connected?d.provider+' · доступен':'Источник не подтверждён';document.getElementById('provider').textContent=d.provider;document.getElementById('feedLabel').textContent=d.connected?'FEED READY':'FEED OFFLINE';document.getElementById('scan').disabled=!d.connected;document.getElementById('notice').textContent=d.message;document.getElementById('assetCount').textContent=d.asset_count+' instruments';document.getElementById('assetsValue').textContent=d.asset_count}catch(e){document.getElementById('connection').textContent='API недоступен'}}
 document.getElementById('scan').addEventListener('click',async()=>{const btn=document.getElementById('scan'),n=document.getElementById('notice'),out=document.getElementById('results');btn.disabled=true;out.innerHTML='';n.textContent='Quantum AI анализирует доступные инструменты…';try{const r=await fetch('/api/scan?timeframe='+timeframe);const d=await r.json();if(!r.ok)throw new Error(d.message||'Ошибка API');n.textContent=d.message;out.innerHTML=d.signals.map(s=>'<div class="result"><div class="resulttop"><span class="symbol">'+esc(s.symbol)+'</span><span class="signal '+esc(s.signal.toLowerCase())+'">'+esc(s.signal)+'</span></div><div class="details">Сила сетапа: <span class="score">'+esc(s.score)+'/6</span> · RSI '+esc(s.rsi)+' · ADX '+esc(s.adx)+' · ATR '+esc(s.atr)+'<br>'+esc(s.reason)+'</div></div>').join('')}catch(e){n.textContent=e.message}finally{btn.disabled=false}});
 status();
 </script></body></html>"""
@@ -403,6 +404,8 @@ def macd_hist(closes):
 def analyze_symbol(symbol, timeframe, seconds):
     if DATA_PROVIDER == "deriv":
         candle_data = deriv_candles(symbol, seconds)
+    elif DATA_PROVIDER == "biquote":
+        candle_data = biquote_provider.candles(symbol, seconds, count=120)
     else:
         candle_data = cached_get("/v1/candles", {
             "venue": VENUE, "symbol": symbol, "tf": seconds, "limit": 120
@@ -771,7 +774,7 @@ def run_mass_backtest(timeframe, max_assets, history_count):
             symbols = symbols[:max_assets]
         _backtest_state.update({
             "status": "running", "timeframe": timeframe,
-            "provider": "Deriv public synthetic markets" if DATA_PROVIDER == "deriv" else "OTCharts/BinoDex",
+            "provider": {"deriv": "Deriv Synthetic", "biquote": "biquote real-market indicative feed"}.get(DATA_PROVIDER, "OTCharts/BinoDex"),
             "assets_total": len(symbols), "assets_done": 0,
             "signals": 0, "wins": 0, "losses": 0, "draws": 0, "errors": 0,
             "accuracy": None, "max_losing_streak": 0,
@@ -791,6 +794,8 @@ def run_mass_backtest(timeframe, max_assets, history_count):
             try:
                 if DATA_PROVIDER == "deriv":
                     data = deriv_candles(symbol, seconds, count=history_count)
+                elif DATA_PROVIDER == "biquote":
+                    data = biquote_provider.candles(symbol, seconds, count=history_count)
                 else:
                     data = cached_get("/v1/candles", {
                         "venue": VENUE, "symbol": symbol, "tf": seconds, "limit": history_count
@@ -1041,10 +1046,11 @@ def miniapp_durations(symbol: str = Query(...)):
             raise ValueError("Актив не найден в доступном каталоге.")
         if DATA_PROVIDER == "deriv":
             return deriv_rise_fall_durations(symbol)
-        # OTCharts mode has no public per-contract duration metadata.
-        return {"symbol": symbol, "min_seconds": 60, "max_seconds": 86400,
-                "durations": [{"seconds": x, "label": format_contract_duration(x)}
-                              for x in _DURATION_PRESETS]}
+        # Non-broker quote providers have no binary contract metadata. These are
+        # research horizons only; they are not broker-supported Rise/Fall contracts.
+        horizons = (60, 300, 900) if DATA_PROVIDER == "biquote" else tuple(_DURATION_PRESETS)
+        return {"symbol": symbol, "min_seconds": min(horizons), "max_seconds": max(horizons),
+                "durations": [{"seconds": x, "label": format_contract_duration(x)} for x in horizons]}
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"message": str(exc), "durations": []})
     except Exception as exc:
@@ -1104,6 +1110,8 @@ def health():
 def get_catalogue():
     if DATA_PROVIDER == "deriv":
         return deriv_catalogue()
+    if DATA_PROVIDER == "biquote":
+        return biquote_provider.catalogue(limit=MAX_SCAN_ASSETS)
     data = cached_get("/v1/symbols", {"venue": VENUE}, ttl=300)
     symbols = data.get("symbols", [])
     available = [x for x in symbols if x.get("open") is not False]
@@ -1120,6 +1128,16 @@ def status():
         except Exception as exc:
             return {"connected": False, "provider": "Deriv · connection error", "asset_count": 0,
                     "message": "Deriv feed check failed: " + str(exc)[:220]}
+    if DATA_PROVIDER == "biquote":
+        try:
+            assets, total = get_catalogue()
+            biquote_provider.health()
+            return {"connected": bool(assets), "provider": "biquote · free public market data",
+                    "asset_count": len(assets), "catalogue_total": total,
+                    "message": "biquote connected. Real-market indicative quotes; active symbols: " + str(len(assets)) + ". No API key required."}
+        except Exception as exc:
+            return {"connected": False, "provider": "biquote · connection error", "asset_count": 0,
+                    "message": "biquote feed check failed: " + str(exc)[:220]}
     if not os.getenv("OTCHARTS_API_KEY", "").strip():
         return {"connected": False, "provider": "OTCharts · ключ не задан", "asset_count": 0,
                 "message": "Render не видит OTCHARTS_API_KEY. Добавьте ключ в Environment сервиса nebula-trader-site."}
@@ -1155,7 +1173,7 @@ def assets():
 def scan(timeframe: str = Query("1m")):
     try:
         seconds = timeframe_seconds(timeframe)
-        if DATA_PROVIDER != "deriv":
+        if DATA_PROVIDER == "otcharts":
             if not os.getenv("OTCHARTS_API_KEY", "").strip():
                 raise RuntimeError("Не задан OTCHARTS_API_KEY в Render.")
             venues = cached_get("/v1/venues", ttl=300).get("venues", [])
@@ -1174,7 +1192,7 @@ def scan(timeframe: str = Query("1m")):
                 except Exception as exc:
                     results.append({"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
                                     "reason": "Анализ остановлен: " + str(exc)[:160]})
-        source_label = "Deriv" if DATA_PROVIDER == "deriv" else "OTCharts/BinoDex"
+        source_label = {"deriv": "Deriv Synthetic", "biquote": "biquote real-market indicative feed"}.get(DATA_PROVIDER, "OTCharts/BinoDex")
         return {"ok": True, "engine": "Quantum AI", "timeframe": timeframe, "signals": results,
                 "scanned": len(results), "message": "Сканирование завершено по свечам " + source_label + ". Сила сетапа не является вероятностью выигрыша."}
     except ValueError as exc:
@@ -1231,7 +1249,7 @@ def quantum_scan(timeframe="1m"):
     if now - _last_scan_at < 20:
         raise RuntimeError("Сканер работает слишком часто. Подожди 20 секунд и повтори.")
     seconds = timeframe_seconds(timeframe)
-    if DATA_PROVIDER != "deriv":
+    if DATA_PROVIDER == "otcharts":
         venues = cached_get("/v1/venues", ttl=300).get("venues", [])
         book = next((v for v in venues if v.get("id") == VENUE), None)
         if not book or not book.get("open", False):
@@ -1307,9 +1325,11 @@ def timeframe_keyboard(symbol):
 
 def expiry_keyboard(symbol, timeframe):
     rows = []
-    info = deriv_rise_fall_durations(symbol) if DATA_PROVIDER == "deriv" else {
-        "durations": [{"seconds": x, "label": format_contract_duration(x)} for x in _DURATION_PRESETS]
-    }
+    if DATA_PROVIDER == "deriv":
+        info = deriv_rise_fall_durations(symbol)
+    else:
+        horizons = (60, 300, 900) if DATA_PROVIDER == "biquote" else _DURATION_PRESETS
+        info = {"durations": [{"seconds": x, "label": format_contract_duration(x)} for x in horizons]}
     options = info.get("durations", [])
     for index in range(0, len(options), 2):
         pair = options[index:index + 2]
@@ -1367,7 +1387,7 @@ async def process_telegram_update(update):
                 if DATA_PROVIDER == "deriv":
                     allowed_durations = {x["seconds"] for x in deriv_rise_fall_durations(symbol)["durations"]}
                 else:
-                    allowed_durations = {x for x in _DURATION_PRESETS}
+                    allowed_durations = set((60, 300, 900) if DATA_PROVIDER == "biquote" else _DURATION_PRESETS)
                 if expiry_seconds not in allowed_durations:
                     raise ValueError("Эта экспирация недоступна для выбранного инструмента.")
                 seconds = timeframe_seconds(timeframe)
