@@ -35,10 +35,10 @@ def _get(path, params=None, timeout=15):
 
 
 def catalogue(limit=100):
-    """Return instruments with recent live ticks; never include stale-only symbols."""
-    rows = _get("/api/active")
+    """Return the broker's active catalogue and annotate which symbols are live now."""
+    rows = _get("/api/Symbols", {"activeOnly": "true"})
     if not isinstance(rows, list):
-        raise RuntimeError("biquote /api/active returned an unexpected response")
+        raise RuntimeError("biquote /api/Symbols returned an unexpected response")
     result = []
     seen = set()
     for row in rows:
@@ -54,7 +54,7 @@ def catalogue(limit=100):
             "type": row.get("type"),
             "exchange": row.get("exchange"),
             "source": row.get("source"),
-            "open": True,
+            "open": bool(row.get("hasData", False)),
         })
     result.sort(key=lambda item: (str(item.get("type") or ""), item["symbol"]))
     return result[:max(1, int(limit))], len(result)
@@ -96,7 +96,11 @@ def candles(symbol, seconds, count=120):
     normalized.sort(key=lambda item: item["time"])
     if not normalized:
         raise RuntimeError(f"biquote returned no {interval} candles for {symbol}")
-    return {"candles": normalized, "open": True, "gaps": {}}
+    # Do not let a closed-market candle masquerade as a live signal.
+    latest = normalized[-1]
+    fresh_until = latest["time"] + int(seconds) + max(int(seconds) * 2, 60)
+    is_live = int(datetime.now(timezone.utc).timestamp()) <= fresh_until
+    return {"candles": normalized, "open": is_live, "gaps": {}}
 
 
 def health():
