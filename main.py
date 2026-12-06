@@ -1297,9 +1297,10 @@ table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:left;p
 <div class="panel"><div class="badge">DEMO ONLY</div><div class="status" id="state">Проверяем настройки…</div><p class="muted" id="message">Загрузка статуса.</p>
 <div class="grid"><div class="stat">Сделок<b id="trades">0/10</b></div><div class="stat">W / L<b id="wl">0 / 0</b></div><div class="stat">P/L сессии<b id="profit">0.00</b></div><div class="stat">Начальный баланс<b id="initialBalance">—</b></div><div class="stat">Текущий баланс<b id="currentBalance">—</b></div><div class="stat">Ставка<b id="shownStake">1.00</b></div></div>
 <p class="muted">Последний сигнал: <b id="signal">—</b><br>Последняя проверка: <span id="scan">—</span><br>Активный контракт: <span id="active">нет</span></p>
-<label for="stake">Ставка за одну сделку (в валюте DEMO-счёта)</label><input id="stake" type="number" min="0.01" step="0.01" value="1.00"><p class="muted">Перед запуском сайт проверит, что ставка не превышает фактический баланс DEMO-счёта. Стоп-лимит убытка: 3 выбранные ставки.</p><label for="control">Ключ управления (DERIV_AUTO_TRADER_KEY из Render)</label><input id="control" type="password" autocomplete="off" placeholder="Введи ключ управления">
+<label for="stake">Ставка за одну сделку (в валюте DEMO-счёта)</label><input id="stake" type="number" min="0.01" step="0.01" value="1.00"><label for="duration">Экспирация контракта</label><select id="duration" style="width:100%;padding:13px;border-radius:9px;border:1px solid #33445d;background:#0b1422;color:#fff;margin-top:8px"><option value="30">30 секунд</option><option value="60">60 секунд</option><option value="90">90 секунд</option><option value="120" selected>120 секунд</option></select><p class="muted">Анализ остаётся на 1 минуте. Экспирация контракта выбирается отдельно и проверяется по доступным Deriv duration. Стоп-лимит убытка: 3 выбранные ставки.</p><label for="control">Ключ управления (DERIV_AUTO_TRADER_KEY из Render)</label><input id="control" type="password" autocomplete="off" placeholder="Введи ключ управления">
 <button class="start" id="start">ЗАПУСТИТЬ DEMO-АВТОТОРГОВЛЮ</button><button class="stop" id="stop">ОСТАНОВИТЬ</button>
 <p class="muted" id="config">Проверка конфигурации…</p></div>
+<div class="panel"><h3>Общая статистика · все сессии</h3><div class="grid"><div class="stat">Всего сделок<b id="allTrades">—</b></div><div class="stat">Победы / поражения / ничьи<b id="allWL">—</b></div><div class="stat">Проходимость<b id="allRate">—</b></div><div class="stat">Общий P/L<b id="allProfit">—</b></div><div class="stat">Сессий<b id="allSessions">—</b></div></div><div style="overflow:auto;margin-top:12px"><table><thead><tr><th>Экспирация</th><th>Сделки</th><th>W/L/D</th><th>Проходимость</th><th>P/L</th></tr></thead><tbody id="durationStats"></tbody></table></div><p class="muted" id="historyStatus">Загрузка постоянной статистики…</p></div>
 <div class="panel"><h3>История сессии</h3><div style="overflow:auto"><table><thead><tr><th>Время</th><th>Актив</th><th>Сторона</th><th>Ставка</th><th>Результат</th><th>P/L</th><th>Контракт</th></tr></thead><tbody id="history"></tbody></table></div></div>
 <p class="muted">Ключ управления не сохраняется в браузере. Токен Deriv вводить сюда не нужно: он хранится только в Render Environment. Остановка запрещает новые входы; уже открытый контракт отслеживается до закрытия. На бесплатном Render сервис может засыпать, поэтому непрерывная работа не гарантируется.</p>
 </main><script>
@@ -1308,9 +1309,10 @@ function key(){return $('control').value.trim()}
 async function call(path,method='GET',body=null){const headers={};if(method!=='GET')headers['X-Auto-Trader-Key']=key();if(body!==null)headers['Content-Type']='application/json';const r=await fetch(path,{method,headers,body:body===null?undefined:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.message||'Ошибка запроса');return d}
 function render(d){$('state').textContent=(d.status||'unknown').toUpperCase()+(d.armed?' · ВКЛЮЧЁН':'');$('message').textContent=d.message||'—';$('trades').textContent=(d.trades_this_session||0)+'/'+(d.max_trades_per_session||10);$('wl').textContent=(d.wins||0)+' / '+(d.losses||0);$('profit').textContent=Number(d.realized_profit||0).toFixed(2)+' '+(d.currency||'USD');$('initialBalance').textContent=d.initial_balance===null||d.initial_balance===undefined?'—':Number(d.initial_balance).toFixed(2)+' '+(d.balance_currency||d.currency||'USD');$('currentBalance').textContent=d.current_balance===null||d.current_balance===undefined?'—':Number(d.current_balance).toFixed(2)+' '+(d.balance_currency||d.currency||'USD');$('shownStake').textContent=Number(d.stake||1).toFixed(2)+' '+(d.currency||'USD');$('signal').textContent=d.last_signal?d.last_signal.signal+' · '+d.last_signal.score+'/5':'—';$('scan').textContent=d.last_scan_at||'—';$('active').textContent=d.active_contract?String(d.active_contract.contract_id):'нет';$('config').textContent='Сервер настроен: '+(d.configured?'да':'нет')+' · Администратор включил DEMO-автоторговлю: '+(d.enabled_by_admin?'да':'нет')+' · Режим: DEMO ONLY';$('history').innerHTML=(d.trades||[]).slice().reverse().map(t=>'<tr><td>'+String(t.opened_at||'').replace('T',' ').slice(0,19)+'</td><td>'+t.symbol+'</td><td>'+t.direction+'</td><td>'+t.stake+' '+t.currency+'</td><td>'+t.status+'</td><td>'+(t.profit===null?'—':t.profit+' '+t.currency)+'</td><td>'+t.contract_id+'</td></tr>').join('')}
 async function poll(){try{render(await call('/api/auto-trader/status'))}catch(e){$('message').textContent=e.message}}
+async function loadOverall(){try{const r=await fetch('/api/auto-trader/history');const d=await r.json();if(!r.ok)throw Error(d.message||'База недоступна');const t=d.totals||{};$('allTrades').textContent=t.trades??0;$('allWL').textContent=(t.wins??0)+' / '+(t.losses??0)+' / '+(t.draws??0);$('allRate').textContent=(t.win_rate??0).toFixed(1)+'%';$('allProfit').textContent=Number(t.profit??0).toFixed(2);$('allSessions').textContent=t.sessions??0;$('durationStats').innerHTML=(d.by_duration||[]).map(x=>'<tr><td>'+x.duration_seconds+' сек</td><td>'+x.trades+'</td><td>'+x.wins+'/'+x.losses+'/'+x.draws+'</td><td>'+Number(x.win_rate||0).toFixed(1)+'%</td><td>'+Number(x.profit||0).toFixed(2)+'</td></tr>').join('');$('historyStatus').textContent='Учитываются только закрытые контракты, подтверждённые Deriv.'}catch(e){$('historyStatus').textContent='Статистика временно недоступна: '+e.message}}
 $('start').onclick=async()=>{try{render(await call('/api/auto-trader/start','POST',{stake:Number($('stake').value)}));poll()}catch(e){$('message').textContent=e.message}};
 $('stop').onclick=async()=>{try{render(await call('/api/auto-trader/stop','POST'));poll()}catch(e){$('message').textContent=e.message}};
-poll();setInterval(poll,5000);
+poll();loadOverall();setInterval(poll,5000);setInterval(loadOverall,15000);
 </script></html>""")
 
 
@@ -1318,6 +1320,14 @@ poll();setInterval(poll,5000);
 def auto_trader_status():
     from auto_trader import manager
     return manager.status()
+
+@app.get("/api/auto-trader/history")
+def auto_trader_history():
+    try:
+        import nebula_store
+        return nebula_store.history_stats()
+    except Exception as exc:
+        return JSONResponse(status_code=503, content={"ok": False, "message": "История Supabase недоступна: " + str(exc)[:180]})
 
 
 @app.post("/api/auto-trader/start")
@@ -1328,7 +1338,7 @@ async def auto_trader_start(request: Request):
             payload = await request.json()
         except Exception:
             payload = {}
-        return manager.start(request.headers.get("X-Auto-Trader-Key", ""), payload.get("stake", 1.0))
+        return manager.start(request.headers.get("X-Auto-Trader-Key", ""), payload.get("stake", 1.0), payload.get("duration_seconds", 120))
     except PermissionError as exc:
         return JSONResponse(status_code=403, content={"message": str(exc)})
     except Exception as exc:
