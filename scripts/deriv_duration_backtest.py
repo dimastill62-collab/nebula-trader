@@ -61,7 +61,8 @@ def main_cli():
     print("\n=== DERIV DURATION BACKTEST SUMMARY ===", flush=True)
     print("Status:", state.get("status"), flush=True)
     print("Assets:", f'{state.get("assets_done", 0)}/{state.get("assets_total", 0)}', flush=True)
-    print("Errors:", state.get("errors", 0), flush=True)
+    print("Unsupported expiries:", len(state.get("unsupported_assets", [])), flush=True)
+    print("Data errors:", state.get("errors", 0), flush=True)
     print("Message:", state.get("message", ""), flush=True)
     for row in state.get("durations", []):
         print(
