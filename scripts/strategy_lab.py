@@ -148,7 +148,8 @@ def main_cli():
                 raise RuntimeError(f"only {len(candles)} closed candles")
             split = max(70, int(len(candles)*.70))
             local = {(v,d): {"train": blank_bucket(), "test": blank_bucket(),
-                             "by_direction": {"BUY": blank_bucket(), "SELL": blank_bucket()}}
+                             "by_direction": {period: {"BUY": blank_bucket(), "SELL": blank_bucket()}
+                                               for period in ("train", "test")}}
                      for v in VARIANTS for d in use_durations}
             for idx in range(69, len(candles)):
                 prefix = candles[:idx+1]
@@ -171,7 +172,7 @@ def main_cli():
                             continue
                         exit_price = prices[exit_idx]
                         bucket = local[(variant,duration)][period]
-                        side = local[(variant,duration)]["by_direction"][direction]
+                        side = local[(variant,duration)]["by_direction"][period][direction]
                         bucket["signals"] += 1
                         side["signals"] += 1
                         if exit_price == entry_price:
@@ -190,6 +191,15 @@ def main_cli():
                     row.update({f"{period}_{k}": b[k] for k in ("signals","wins","losses","draws")})
                     row[f"{period}_accuracy"] = round(100*b["wins"]/n,2) if n else None
                     row[f"{period}_ci_low"], row[f"{period}_ci_high"] = lo, hi
+                    for direction in ("BUY", "SELL"):
+                        b = values["by_direction"][period][direction]
+                        n = b["wins"] + b["losses"]
+                        lo, hi = wilson(b["wins"], b["losses"])
+                        row.update({f"{period}_{direction.lower()}_{k}": b[k]
+                                    for k in ("signals", "wins", "losses", "draws")})
+                        row[f"{period}_{direction.lower()}_accuracy"] = round(100*b["wins"]/n, 2) if n else None
+                        row[f"{period}_{direction.lower()}_ci_low"] = lo
+                        row[f"{period}_{direction.lower()}_ci_high"] = hi
                 asset_rows.append(row)
         except Exception as exc:
             message = str(exc)
@@ -207,15 +217,20 @@ def main_cli():
             for k in ("signals","wins","losses","draws"):
                 b[k] += row[f"{period}_{k}"]
         # The direction detail is separately accumulated from the same raw outcome.
-    # Direction totals are gathered in a second compact aggregation below by rerunning
-    # only the already saved per-asset outcome columns when needed; no direction
-    # inference is made from the score.
+    for row in asset_rows:
+        v, d = row["variant"], row["seconds"]
+        for period in ("train", "test"):
+            for direction in ("buy", "sell"):
+                b = summary[v][d]["by_direction"][direction.upper()]
+                for k in ("signals", "wins", "losses", "draws"):
+                    b[k] += row.get(f"{period}_{direction}_{k}", 0)
+
 
     result = {"status": "completed" if done == len(symbols) else "partial",
               "provider": "Deriv public tick history · Synthetic markets",
               "assets_total": len(symbols), "assets_done": done, "errors": errors,
               "unsupported_assets": unsupported, "tick_count_per_asset": args.tick_count,
-              "durations": []}
+              "durations": [], "direction_totals": []}
     for variant in VARIANTS:
         for duration in DURATIONS:
             item = summary[variant][duration]
@@ -227,8 +242,18 @@ def main_cli():
                 "train": train, "test": test,
                 "train_accuracy": round(100*train["wins"]/(train["wins"]+train["losses"]),2) if train["wins"]+train["losses"] else None,
                 "test_accuracy": round(100*test["wins"]/tn,2) if tn else None,
-                "test_ci_low": lo, "test_ci_high": hi
+                "test_ci_low": lo, "test_ci_high": hi,
+                "by_direction": item["by_direction"]
             })
+            for direction in ("BUY", "SELL"):
+                b = item["by_direction"][direction]
+                n = b["wins"] + b["losses"]
+                dlo, dhi = wilson(b["wins"], b["losses"])
+                result["direction_totals"].append({
+                    "variant": variant, "seconds": duration, "direction": direction,
+                    **b, "accuracy": round(100*b["wins"]/n, 2) if n else None,
+                    "ci_low": dlo, "ci_high": dhi
+                })
     out = Path("backtest-results"); out.mkdir(exist_ok=True)
     (out/"strategy-lab.json").write_text(json.dumps({**result,"asset_results":asset_rows},ensure_ascii=False,indent=2),encoding="utf-8")
     fields = ["variant","seconds","train_signals","train_wins","train_losses","train_draws","train_accuracy",
@@ -243,6 +268,12 @@ def main_cli():
     with (out/"strategy-lab-assets.csv").open("w",newline="",encoding="utf-8-sig") as f:
         w=csv.DictWriter(f,fieldnames=list(asset_rows[0]) if asset_rows else ["symbol","variant","seconds"]); w.writeheader(); w.writerows(asset_rows)
     print("\n=== STRATEGY LAB OOS ===",flush=True)
+    print("=== DIRECTION OOS ===", flush=True)
+    for row in result["direction_totals"]:
+        if row["seconds"] == 30:
+            print(f'{row["variant"]:22s} {row["seconds"]:3d}s {row["direction"]:4s} · '
+                  f'{row["accuracy"]}% ({row["wins"]}W/{row["losses"]}L, n={row["wins"]+row["losses"]}) '
+                  f'95%CI=[{row["ci_low"]},{row["ci_high"]}]', flush=True)
     print(f"Assets {done}/{len(symbols)} · unsupported {len(unsupported)} · errors {len(errors)}",flush=True)
     for row in result["durations"]:
         if row["seconds"] in (30,60,120):
