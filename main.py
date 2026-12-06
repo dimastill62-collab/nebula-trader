@@ -1131,9 +1131,10 @@ def status():
     if DATA_PROVIDER == "biquote":
         try:
             assets, total = get_catalogue()
-            return {"connected": bool(assets), "provider": "biquote · free public market data",
-                    "asset_count": len(assets), "catalogue_total": total,
-                    "message": "biquote connected. Real-market indicative quotes; active symbols: " + str(len(assets)) + ". No API key required."}
+            live_count = sum(1 for item in assets if item.get("open"))
+            return {"connected": live_count > 0, "provider": "biquote · free public market data",
+                    "asset_count": live_count, "catalogue_total": total,
+                    "message": "biquote public feed checked. Live symbols: " + str(live_count) + " / catalogue: " + str(total) + ". Indicative real-market quotes; no API key required."}
         except Exception as exc:
             return {"connected": False, "provider": "biquote · connection error", "asset_count": 0,
                     "message": "biquote feed check failed: " + str(exc)[:220]}
@@ -1359,7 +1360,7 @@ def selected_signal_text(result, timeframe, expiry_seconds):
         "Сила сетапа: <b>" + escape(str(result.get("score", 0))) + "/6</b> · RSI "
         + escape(str(result.get("rsi", "—"))) + " · ADX " + escape(str(result.get("adx", "—"))) + "\n\n"
         + escape(str(result.get("reason", ""))) + "\n\n"
-        "⚠️ Экспирация задаёт горизонт оценки; фильтры пока не калиброваны отдельно под каждую длительность. Сила сетапа не является вероятностью выигрыша. Автосделок нет."
+        + "⚠️ Горизонт оценки не является вероятностью выигрыша. Сила сетапа не гарантирует результат. Автосделок нет."
     )
 
 async def process_telegram_update(update):
