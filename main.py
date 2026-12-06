@@ -194,7 +194,7 @@ def deriv_candles(symbol, seconds, count=120):
 
 def deriv_tick_history(symbol, count=15000):
     """Fetch several bounded pages of public ticks, newest to oldest."""
-    target = max(1000, min(15000, int(count)))
+    target = max(1000, min(30000, int(count)))
     # Public Deriv ticks_history currently returns at most about 2,000 ticks
     # per response even when a larger count is requested; page at that size.
     page_size = 2000
@@ -598,10 +598,9 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                 for duration in supported_durations:
                     if duration in stats:
                         stats[duration]["assets_supported"] += 1
-                # Minute candles provide the long indicator history; the tick window
-                # is used only for exact entry/expiry prices. 5,000 ticks often cover
-                # far fewer than 70 minutes on Synthetic indices.
-                candle_data = deriv_candles(symbol, 60, count=500)
+                # Use up to 1,000 closed minute candles for a wider chronological
+                # sample. The tick window is used for exact entry/expiry prices.
+                candle_data = deriv_candles(symbol, 60, count=1000)
                 candles = sorted(
                     (c for c in candle_data.get("candles", []) if c.get("closed")),
                     key=lambda candle: int(candle["time"])
