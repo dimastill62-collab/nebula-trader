@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import websocket
+import nebula_store
 
 ROOT = Path(__file__).resolve().parent
 SCRIPTS = ROOT / "scripts"
@@ -153,6 +154,8 @@ class DemoAutoTrader:
             "initial_balance": None,
             "current_balance": None,
             "balance_currency": "USD",
+            "session_id": None,
+            "draws": 0,
             "trades_this_session": 0,
             "wins": 0,
             "losses": 0,
@@ -228,7 +231,7 @@ class DemoAutoTrader:
         finally:
             ws.close()
 
-    def start(self, supplied_key, stake=STAKE):
+    def start(self, supplied_key, stake=STAKE, duration_seconds=DURATION_SECONDS):
         self._check_control_key(supplied_key)
         with self.lock:
             if self.state["armed"] or self.state["status"] in ("starting", "running", "trading", "stopping"):
@@ -239,16 +242,29 @@ class DemoAutoTrader:
             raise ValueError("Укажи корректную сумму ставки.")
         if not math.isfinite(stake) or stake <= 0 or stake > 1000000:
             raise ValueError("Ставка должна быть положительным числом не больше 1 000 000.")
+        try:
+            duration_seconds = int(duration_seconds)
+        except (TypeError, ValueError):
+            raise ValueError("Экспирация должна быть 30, 60, 90 или 120 секунд.")
+        if duration_seconds not in (30, 60, 90, 120):
+            raise ValueError("Доступные экспирации: 30, 60, 90 или 120 секунд.")
+        import main
+        supported = {x["seconds"] for x in main.deriv_rise_fall_durations(SYMBOL).get("durations", [])}
+        if duration_seconds not in supported:
+            raise ValueError("Deriv сейчас не поддерживает выбранную экспирацию для CRASH600.")
         initial_balance, balance_currency = self._validate_demo_connection()
         if stake > initial_balance:
             raise ValueError("Ставка больше текущего баланса DEMO-счёта (" + str(round(initial_balance, 2)) + " " + balance_currency + ").")
         session_loss_limit = round(stake * 3, 2)
+        session_id = nebula_store.create_session(SYMBOL, STRATEGY, TIMEFRAME, stake, balance_currency, initial_balance)
         with self.lock:
             self.stop_event.clear()
             self.state.update({
                 "status": "running",
                 "armed": True,
                 "stake": stake,
+                "duration_seconds": duration_seconds,
+                "session_id": session_id,
                 "currency": balance_currency,
                 "balance_currency": balance_currency,
                 "initial_balance": initial_balance,
@@ -320,8 +336,10 @@ class DemoAutoTrader:
                                 self.state["message"] = f"Сигнал BUY {score} · проверяю доступность экспирации и DEMO-контракт…"
                             limits = main.deriv_rise_fall_durations(SYMBOL)
                             supported = {x["seconds"] for x in limits.get("durations", [])}
-                            if DURATION_SECONDS not in supported:
-                                raise RuntimeError("CRASH600 сейчас не поддерживает экспирацию 120 секунд.")
+                            with self.lock:
+                                chosen_duration = int(self.state["duration_seconds"])
+                            if chosen_duration not in supported:
+                                raise RuntimeError("CRASH600 сейчас не поддерживает выбранную экспирацию.")
                             self._execute_demo_trade(signal, candle_time)
                             consecutive_errors = 0
                         else:
@@ -358,6 +376,12 @@ class DemoAutoTrader:
                     self.state["status"] = "stopped"
                     self.state["armed"] = False
                     self.state["finished_at"] = _utc_now()
+                session_id = self.state.get("session_id")
+                snapshot = dict(self.state)
+            try:
+                nebula_store.finish_session(session_id, snapshot)
+            except Exception as db_error:
+                print("[NEBULA] history_session_finish_error=" + str(db_error)[:180], flush=True)
 
     def _execute_demo_trade(self, signal, candle_time):
         with self.lock:
@@ -379,7 +403,7 @@ class DemoAutoTrader:
                 return
             if self.state["last_trade_at"]:
                 last = datetime.fromisoformat(self.state["last_trade_at"])
-                if (datetime.now(timezone.utc) - last).total_seconds() < DURATION_SECONDS:
+                if (datetime.now(timezone.utc) - last).total_seconds() < int(self.state['duration_seconds']):
                     return
             self.state["status"] = "trading"
             self.state["message"] = "Получаю цену контракта и открываю DEMO-сделку…"
@@ -387,6 +411,8 @@ class DemoAutoTrader:
         cfg = _credentials()
         with self.lock:
             stake = float(self.state["stake"])
+            duration_seconds = int(self.state["duration_seconds"])
+            session_id = self.state.get("session_id")
             cfg["currency"] = self.state["currency"]
         ws_url = _get_demo_ws_url()
         ws = websocket.create_connection(ws_url, timeout=20)
@@ -398,7 +424,7 @@ class DemoAutoTrader:
                 "basis": "stake",
                 "contract_type": "CALL",
                 "currency": cfg["currency"],
-                "duration": DURATION_SECONDS,
+                "duration": duration_seconds,
                 "duration_unit": "s",
                 "underlying_symbol": SYMBOL,
             }, "proposal", timeout=20)
@@ -422,7 +448,7 @@ class DemoAutoTrader:
                 "contract_type": "CALL",
                 "strategy": STRATEGY,
                 "score": int(signal.get("score", 0)),
-                "duration_seconds": DURATION_SECONDS,
+                "duration_seconds": duration_seconds,
                 "stake": float(contract.get("buy_price", ask_price)),
                 "currency": cfg["currency"],
                 "status": "open",
@@ -436,8 +462,12 @@ class DemoAutoTrader:
                 self.state["trades_this_session"] += 1
                 self.state["last_trade_at"] = trade["opened_at"]
                 self.state["message"] = "DEMO-контракт открыт. Отслеживаю результат до экспирации."
+            try:
+                nebula_store.record_open_trade(session_id, trade)
+            except Exception as db_error:
+                print("[NEBULA] history_open_write_error=" + str(db_error)[:180], flush=True)
 
-            deadline = time.time() + DURATION_SECONDS + 90
+            deadline = time.time() + duration_seconds + 90
             final_contract = None
             while time.time() < deadline:
                 response = self._ws_call(ws, {
@@ -474,9 +504,15 @@ class DemoAutoTrader:
                     self.state["wins"] += 1
                 elif profit < 0:
                     self.state["losses"] += 1
+                else:
+                    self.state["draws"] = self.state.get("draws", 0) + 1
                 self.state["active_contract"] = None
                 self.state["status"] = "running"
                 self.state["message"] = "Контракт закрыт: " + trade["status"].upper() + " · результат " + str(round(profit, 2)) + " " + cfg["currency"] + " · баланс DEMO " + str(self.state["current_balance"]) + " " + self.state["balance_currency"]
+            try:
+                nebula_store.settle_trade(contract_id, trade["status"], round(profit, 2), trade["closed_at"], trade.get("exit_price"))
+            except Exception as db_error:
+                print("[NEBULA] history_settle_write_error=" + str(db_error)[:180], flush=True)
                 if self.state["realized_profit"] <= -float(self.state.get("max_session_loss", MAX_SESSION_LOSS)):
                     self.state["armed"] = False
                     self.state["status"] = "stopped"
