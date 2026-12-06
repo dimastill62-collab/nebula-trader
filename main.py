@@ -1293,11 +1293,11 @@ table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:left;p
 </style><main><p><a href="/" style="color:#54d9ef">← NEBULA TRADER</a></p>
 <h1>NEBULA TRADER · AUTO EXECUTION</h1>
 <p class="muted">Автоматическое открытие Rise/Fall на Deriv. Только DEMO-счёт. Реальные счета технически заблокированы в этом модуле.</p>
-<div class="panel warn"><b>Режим безопасности</b><p>CRASH600 · только BUY/CALL · Trend Momentum · 1m анализ · 120 секунд экспирация · ставка 1 единица валюты счёта · максимум 3 сделки за сессию · остановка при суммарном убытке 3 единицы. Это ограничения кода, не обещание доходности.</p></div>
+<div class="panel warn"><b>Режим безопасности</b><p>CRASH600 · только BUY/CALL · Trend Momentum · 1m анализ · 120 секунд экспирация · ставка задаётся вручную · максимум 10 сделок за сессию · стоп при убытке 3 выбранных ставок. Начальный и текущий баланс берутся с фактического DEMO-счёта Deriv. Это ограничения кода, не обещание доходности.</p></div>
 <div class="panel"><div class="badge">DEMO ONLY</div><div class="status" id="state">Проверяем настройки…</div><p class="muted" id="message">Загрузка статуса.</p>
-<div class="grid"><div class="stat">Сделок<b id="trades">0/3</b></div><div class="stat">W / L<b id="wl">0 / 0</b></div><div class="stat">Результат<b id="profit">0.00</b></div></div>
+<div class="grid"><div class="stat">Сделок<b id="trades">0/10</b></div><div class="stat">W / L<b id="wl">0 / 0</b></div><div class="stat">P/L сессии<b id="profit">0.00</b></div><div class="stat">Начальный баланс<b id="initialBalance">—</b></div><div class="stat">Текущий баланс<b id="currentBalance">—</b></div><div class="stat">Ставка<b id="shownStake">1.00</b></div></div>
 <p class="muted">Последний сигнал: <b id="signal">—</b><br>Последняя проверка: <span id="scan">—</span><br>Активный контракт: <span id="active">нет</span></p>
-<label for="control">Ключ управления (DERIV_AUTO_TRADER_KEY из Render)</label><input id="control" type="password" autocomplete="off" placeholder="Введи ключ управления">
+<label for="stake">Ставка за одну сделку (в валюте DEMO-счёта)</label><input id="stake" type="number" min="0.01" step="0.01" value="1.00"><p class="muted">Перед запуском сайт проверит, что ставка не превышает фактический баланс DEMO-счёта. Стоп-лимит убытка: 3 выбранные ставки.</p><label for="control">Ключ управления (DERIV_AUTO_TRADER_KEY из Render)</label><input id="control" type="password" autocomplete="off" placeholder="Введи ключ управления">
 <button class="start" id="start">ЗАПУСТИТЬ DEMO-АВТОТОРГОВЛЮ</button><button class="stop" id="stop">ОСТАНОВИТЬ</button>
 <p class="muted" id="config">Проверка конфигурации…</p></div>
 <div class="panel"><h3>История сессии</h3><div style="overflow:auto"><table><thead><tr><th>Время</th><th>Актив</th><th>Сторона</th><th>Ставка</th><th>Результат</th><th>P/L</th><th>Контракт</th></tr></thead><tbody id="history"></tbody></table></div></div>
@@ -1305,10 +1305,10 @@ table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:left;p
 </main><script>
 const $=id=>document.getElementById(id);
 function key(){return $('control').value.trim()}
-async function call(path,method='GET'){const headers={};if(method!=='GET')headers['X-Auto-Trader-Key']=key();const r=await fetch(path,{method,headers});const d=await r.json();if(!r.ok)throw Error(d.message||'Ошибка запроса');return d}
-function render(d){$('state').textContent=(d.status||'unknown').toUpperCase()+(d.armed?' · ВКЛЮЧЁН':'');$('message').textContent=d.message||'—';$('trades').textContent=(d.trades_this_session||0)+'/'+(d.max_trades_per_session||3);$('wl').textContent=(d.wins||0)+' / '+(d.losses||0);$('profit').textContent=Number(d.realized_profit||0).toFixed(2)+' '+(d.currency||'USD');$('signal').textContent=d.last_signal?d.last_signal.signal+' · '+d.last_signal.score+'/5':'—';$('scan').textContent=d.last_scan_at||'—';$('active').textContent=d.active_contract?String(d.active_contract.contract_id):'нет';$('config').textContent='Сервер настроен: '+(d.configured?'да':'нет')+' · Администратор включил DEMO-автоторговлю: '+(d.enabled_by_admin?'да':'нет')+' · Режим: DEMO ONLY';$('history').innerHTML=(d.trades||[]).slice().reverse().map(t=>'<tr><td>'+String(t.opened_at||'').replace('T',' ').slice(0,19)+'</td><td>'+t.symbol+'</td><td>'+t.direction+'</td><td>'+t.stake+' '+t.currency+'</td><td>'+t.status+'</td><td>'+(t.profit===null?'—':t.profit+' '+t.currency)+'</td><td>'+t.contract_id+'</td></tr>').join('')}
+async function call(path,method='GET',body=null){const headers={};if(method!=='GET')headers['X-Auto-Trader-Key']=key();if(body!==null)headers['Content-Type']='application/json';const r=await fetch(path,{method,headers,body:body===null?undefined:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.message||'Ошибка запроса');return d}
+function render(d){$('state').textContent=(d.status||'unknown').toUpperCase()+(d.armed?' · ВКЛЮЧЁН':'');$('message').textContent=d.message||'—';$('trades').textContent=(d.trades_this_session||0)+'/'+(d.max_trades_per_session||10);$('wl').textContent=(d.wins||0)+' / '+(d.losses||0);$('profit').textContent=Number(d.realized_profit||0).toFixed(2)+' '+(d.currency||'USD');$('initialBalance').textContent=d.initial_balance===null||d.initial_balance===undefined?'—':Number(d.initial_balance).toFixed(2)+' '+(d.balance_currency||d.currency||'USD');$('currentBalance').textContent=d.current_balance===null||d.current_balance===undefined?'—':Number(d.current_balance).toFixed(2)+' '+(d.balance_currency||d.currency||'USD');$('shownStake').textContent=Number(d.stake||1).toFixed(2)+' '+(d.currency||'USD');$('signal').textContent=d.last_signal?d.last_signal.signal+' · '+d.last_signal.score+'/5':'—';$('scan').textContent=d.last_scan_at||'—';$('active').textContent=d.active_contract?String(d.active_contract.contract_id):'нет';$('config').textContent='Сервер настроен: '+(d.configured?'да':'нет')+' · Администратор включил DEMO-автоторговлю: '+(d.enabled_by_admin?'да':'нет')+' · Режим: DEMO ONLY';$('history').innerHTML=(d.trades||[]).slice().reverse().map(t=>'<tr><td>'+String(t.opened_at||'').replace('T',' ').slice(0,19)+'</td><td>'+t.symbol+'</td><td>'+t.direction+'</td><td>'+t.stake+' '+t.currency+'</td><td>'+t.status+'</td><td>'+(t.profit===null?'—':t.profit+' '+t.currency)+'</td><td>'+t.contract_id+'</td></tr>').join('')}
 async function poll(){try{render(await call('/api/auto-trader/status'))}catch(e){$('message').textContent=e.message}}
-$('start').onclick=async()=>{try{render(await call('/api/auto-trader/start','POST'));poll()}catch(e){$('message').textContent=e.message}};
+$('start').onclick=async()=>{try{render(await call('/api/auto-trader/start','POST',{stake:Number($('stake').value)}));poll()}catch(e){$('message').textContent=e.message}};
 $('stop').onclick=async()=>{try{render(await call('/api/auto-trader/stop','POST'));poll()}catch(e){$('message').textContent=e.message}};
 poll();setInterval(poll,5000);
 </script></html>""")
@@ -1321,10 +1321,14 @@ def auto_trader_status():
 
 
 @app.post("/api/auto-trader/start")
-def auto_trader_start(request: Request):
+async def auto_trader_start(request: Request):
     from auto_trader import manager
     try:
-        return manager.start(request.headers.get("X-Auto-Trader-Key", ""))
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        return manager.start(request.headers.get("X-Auto-Trader-Key", ""), payload.get("stake", 1.0))
     except PermissionError as exc:
         return JSONResponse(status_code=403, content={"message": str(exc)})
     except Exception as exc:
