@@ -1,0 +1,33 @@
+name: Candidate Forward Validation
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 2 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/candidate_forward_test.py"
+      - ".github/workflows/candidate-forward-validation.yml"
+permissions:
+  contents: read
+jobs:
+  forward-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run pre-registered forward test
+        run: python scripts/candidate_forward_test.py
+      - name: Upload forward validation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nebula-forward-validation
+          path: backtest-results/candidate-forward-crash600.json
+          if-no-files-found: warn
+          retention-days: 90
