@@ -195,7 +195,9 @@ def deriv_candles(symbol, seconds, count=120):
 def deriv_tick_history(symbol, count=15000):
     """Fetch several bounded pages of public ticks, newest to oldest."""
     target = max(1000, min(15000, int(count)))
-    page_size = 5000
+    # Public Deriv ticks_history currently returns at most about 2,000 ticks
+    # per response even when a larger count is requested; page at that size.
+    page_size = 2000
     collected = {}
     end = "latest"
     for _ in range((target + page_size - 1) // page_size):
@@ -796,7 +798,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
 @media(max-width:650px){.grid{grid-template-columns:repeat(2,1fr)}}
 </style><main><h1>NEBULA TRADER · RISE/FALL MASS BACKTEST</h1>
 <p class="muted">Один и тот же сигнал на закрытии минутной свечи оценивается по тикам через 15, 30, 45, 60, 90, 120, 180, 240 и 300 секунд. Для каждого актива учитываются только сроки в его границах Rise/Fall по contracts_for. Это Deriv Synthetic, не BinoDex OTC.</p>
-<div class="panel"><div id="state">Готов к запуску</div><progress id="progress" max="100" value="0"></progress><p class="muted" id="detail">Тест использует до 15 000 последних тиков на актив (страницы по 5 000).</p><button id="start">ЗАПУСТИТЬ МАССОВЫЙ БЭКТЕСТ</button></div>
+<div class="panel"><div id="state">Готов к запуску</div><progress id="progress" max="100" value="0"></progress><p class="muted" id="detail">Тест использует до 15 000 последних тиков на актив (страницы по 2 000).</p><button id="start">ЗАПУСТИТЬ МАССОВЫЙ БЭКТЕСТ</button></div>
 <div class="grid"><div class="stat">Активы<b id="assets">0/0</b></div><div class="stat">Ошибки<b id="errors">0</b></div><div class="stat">Источник<b>Deriv ticks</b></div><div class="stat">Сроки<b>9</b></div></div>
 <div class="panel"><h3>Результаты по экспирации</h3><div style="overflow:auto"><table><thead><tr><th>Экспирация</th><th>Поддерживают активы</th><th>Сигналы</th><th>W</th><th>L</th><th>D</th><th>Точность</th><th>95% CI</th><th>BUY W/L</th><th>SELL W/L</th><th>Макс. серия L</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <div class="panel"><h3>Диагностика ошибок</h3><pre id="errlist" style="white-space:pre-wrap;overflow-wrap:anywhere;color:#ffb6b6">Ожидание диагностики…</pre></div>
