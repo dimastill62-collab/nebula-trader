@@ -278,7 +278,12 @@ class DemoAutoTrader:
                                 "score": signal.get("score") if signal else 0,
                                 "candle_time": candle_time,
                             }
-                        if signal and signal.get("signal") == "BUY" and int(signal.get("score", 0)) >= MIN_SCORE:
+                        direction = str(signal.get("signal", "HOLD")).upper() if signal else "HOLD"
+                        score = int(signal.get("score", 0)) if signal else 0
+                        print(f"[NEBULA] {SYMBOL} candle={candle_time} signal={direction} score={score}/{MIN_SCORE}", flush=True)
+                        if direction == "BUY" and score >= MIN_SCORE:
+                            with self.lock:
+                                self.state["message"] = f"Сигнал BUY {score} · проверяю доступность экспирации и DEMO-контракт…"
                             limits = main.deriv_rise_fall_durations(SYMBOL)
                             supported = {x["seconds"] for x in limits.get("durations", [])}
                             if DURATION_SECONDS not in supported:
@@ -286,10 +291,14 @@ class DemoAutoTrader:
                             self._execute_demo_trade(signal, candle_time)
                             consecutive_errors = 0
                         else:
+                            reason = "разрешён только BUY/CALL" if direction != "BUY" else f"score ниже порога {MIN_SCORE}"
+                            with self.lock:
+                                self.state["message"] = f"Сигнал {direction} {score} · пропущен ({reason}). Жду следующую закрытую минутную свечу."
                             consecutive_errors = 0
                     time.sleep(SCAN_INTERVAL_SECONDS)
                 except Exception as exc:
                     consecutive_errors += 1
+                    print(f"[NEBULA] scan_error={str(exc)[:240]}", flush=True)
                     with self.lock:
                         self.state["last_error"] = str(exc)[:300]
                         self.state["message"] = "Ошибка проверки: " + str(exc)[:220]
