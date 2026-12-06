@@ -192,7 +192,11 @@ def main_cli():
                     row[f"{period}_ci_low"], row[f"{period}_ci_high"] = lo, hi
                 asset_rows.append(row)
         except Exception as exc:
-            errors.append({"symbol": symbol, "error": str(exc)[:220]})
+            message = str(exc)
+            if "нет экспираций" in message.lower() or "no rise/fall" in message.lower() or "duration" in message.lower() and "not" in message.lower():
+                unsupported.append(symbol)
+            else:
+                errors.append({"symbol": symbol, "error": message[:220]})
         done += 1
         print(f"[lab] {done}/{len(symbols)} {symbol}", flush=True)
 
