@@ -1,5 +1,6 @@
 """Persistent DEMO-only session and contract history for NEBULA TRADER."""
 import os
+from contextlib import contextmanager
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
@@ -13,8 +14,18 @@ def _connect():
     return psycopg2.connect(dsn, connect_timeout=8)
 
 
+@contextmanager
+def _connection():
+    conn = _connect()
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
 def create_session(symbol, strategy, timeframe, stake, currency, initial_balance):
-    with _connect() as conn:
+    with _connection() as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 INSERT INTO nebula_private.sessions
@@ -26,7 +37,7 @@ def create_session(symbol, strategy, timeframe, stake, currency, initial_balance
 
 
 def record_open_trade(session_id, trade):
-    with _connect() as conn:
+    with _connection() as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 INSERT INTO nebula_private.trades
@@ -76,7 +87,7 @@ def history_stats():
                        COUNT(*) FILTER (WHERE status='lost') AS losses,
                        COUNT(*) FILTER (WHERE status='draw') AS draws,
                        COALESCE(SUM(profit) FILTER (WHERE status IN ('won','lost','draw')),0) AS profit,
-                       COUNT(DISTINCT session_id) AS sessions
+                       (SELECT COUNT(*) FROM nebula_private.sessions) AS sessions
                 FROM nebula_private.trades
                 WHERE status IN ('won','lost','draw')
             """)
