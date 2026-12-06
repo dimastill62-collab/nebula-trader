@@ -17,11 +17,11 @@ def main_cli():
     parser = argparse.ArgumentParser()
     parser.add_argument("--max-assets", type=int, default=0,
                         help="0 means all available Deriv Synthetic assets")
-    parser.add_argument("--tick-count", type=int, default=15000)
+    parser.add_argument("--tick-count", type=int, default=30000)
     args = parser.parse_args()
 
-    if args.max_assets < 0 or args.tick_count < 1000:
-        parser.error("--max-assets must be >= 0 and --tick-count must be >= 1000")
+    if args.max_assets < 0 or args.tick_count < 1000 or args.tick_count > 30000:
+        parser.error("--max-assets must be >= 0 and --tick-count must be between 1000 and 30000")
 
     output_dir = Path("backtest-results")
     output_dir.mkdir(parents=True, exist_ok=True)
