@@ -29,10 +29,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Run out-of-sample strategy comparison
-        env:
-          MAX_ASSETS: \${{ github.event.inputs.max_assets || '0' }}
-          TICK_COUNT: \${{ github.event.inputs.tick_count || '15000' }}
-        run: python scripts/strategy_lab.py --max-assets "$MAX_ASSETS" --tick-count "$TICK_COUNT"
+        run: |
+          MAX_ASSETS="${{ github.event.inputs.max_assets }}"
+          TICK_COUNT="${{ github.event.inputs.tick_count }}"
+          MAX_ASSETS="${MAX_ASSETS:-0}"
+          TICK_COUNT="${TICK_COUNT:-15000}"
+          python scripts/strategy_lab.py --max-assets "$MAX_ASSETS" --tick-count "$TICK_COUNT"
       - name: Upload research results
         if: always()
         uses: actions/upload-artifact@v4
