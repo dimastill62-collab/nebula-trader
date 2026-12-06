@@ -617,7 +617,8 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                 per_asset_streak = {duration: 0 for duration in _DURATION_PRESETS}
                 asset_stats = {d: {"wins": 0, "losses": 0, "draws": 0,
                     "by_direction": {"BUY": {"wins": 0, "losses": 0, "draws": 0}, "SELL": {"wins": 0, "losses": 0, "draws": 0}},
-                    "by_period": {"train": {"wins": 0, "losses": 0, "draws": 0}, "test": {"wins": 0, "losses": 0, "draws": 0}}}
+                    "by_period": {"train": {"wins": 0, "losses": 0, "draws": 0}, "test": {"wins": 0, "losses": 0, "draws": 0}},
+                    "test_by_direction": {"BUY": {"wins": 0, "losses": 0, "draws": 0}, "SELL": {"wins": 0, "losses": 0, "draws": 0}}}
                     for d in supported_durations if d in stats}
                 for idx in range(69, len(candles)):
                     signal = historical_signal(candles[:idx + 1], "1m", 60)
@@ -654,6 +655,8 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                             asset_bucket["draws"] += 1
                             asset_side["draws"] += 1
                             asset_period["draws"] += 1
+                            if period == "test":
+                                asset_bucket["test_by_direction"][direction]["draws"] += 1
                             bucket["draws"] += 1
                             side["draws"] += 1
                             period_stats["draws"] += 1
@@ -663,6 +666,8 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                             asset_bucket["wins"] += 1
                             asset_side["wins"] += 1
                             asset_period["wins"] += 1
+                            if period == "test":
+                                asset_bucket["test_by_direction"][direction]["wins"] += 1
                             bucket["wins"] += 1
                             side["wins"] += 1
                             period_stats["wins"] += 1
@@ -671,6 +676,8 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                             asset_bucket["losses"] += 1
                             asset_side["losses"] += 1
                             asset_period["losses"] += 1
+                            if period == "test":
+                                asset_bucket["test_by_direction"][direction]["losses"] += 1
                             bucket["losses"] += 1
                             side["losses"] += 1
                             period_stats["losses"] += 1
@@ -689,7 +696,8 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                         "accuracy": round(100 * values["wins"] / n, 2) if n else None,
                         "test_signals": tn, "test_wins": test["wins"], "test_losses": test["losses"],
                         "test_accuracy": round(100 * test["wins"] / tn, 2) if tn else None,
-                        "by_direction": values["by_direction"]
+                        "by_direction": values["by_direction"],
+                        "test_by_direction": values["test_by_direction"]
                     })
             except Exception as exc:
                 detail = str(exc)
