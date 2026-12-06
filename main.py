@@ -1293,9 +1293,9 @@ table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:left;p
 </style><main><p><a href="/" style="color:#54d9ef">← NEBULA TRADER</a></p>
 <h1>NEBULA TRADER · AUTO EXECUTION</h1>
 <p class="muted">Автоматическое открытие Rise/Fall на Deriv. Только DEMO-счёт. Реальные счета технически заблокированы в этом модуле.</p>
-<div class="panel warn"><b>Режим безопасности</b><p>CRASH600 · только BUY/CALL · Trend Momentum · 1m анализ · 120 секунд экспирация · ставка 1 USD · максимум 3 сделки за сессию · остановка при суммарном убытке 3 USD. Это ограничения кода, не обещание доходности.</p></div>
+<div class="panel warn"><b>Режим безопасности</b><p>CRASH600 · только BUY/CALL · Trend Momentum · 1m анализ · 120 секунд экспирация · ставка 1 единица валюты счёта · максимум 3 сделки за сессию · остановка при суммарном убытке 3 единицы. Это ограничения кода, не обещание доходности.</p></div>
 <div class="panel"><div class="badge">DEMO ONLY</div><div class="status" id="state">Проверяем настройки…</div><p class="muted" id="message">Загрузка статуса.</p>
-<div class="grid"><div class="stat">Сделок<b id="trades">0/3</b></div><div class="stat">W / L<b id="wl">0 / 0</b></div><div class="stat">Результат<b id="profit">0.00 USD</b></div></div>
+<div class="grid"><div class="stat">Сделок<b id="trades">0/3</b></div><div class="stat">W / L<b id="wl">0 / 0</b></div><div class="stat">Результат<b id="profit">0.00</b></div></div>
 <p class="muted">Последний сигнал: <b id="signal">—</b><br>Последняя проверка: <span id="scan">—</span><br>Активный контракт: <span id="active">нет</span></p>
 <label for="control">Ключ управления (DERIV_AUTO_TRADER_KEY из Render)</label><input id="control" type="password" autocomplete="off" placeholder="Введи ключ управления">
 <button class="start" id="start">ЗАПУСТИТЬ DEMO-АВТОТОРГОВЛЮ</button><button class="stop" id="stop">ОСТАНОВИТЬ</button>
