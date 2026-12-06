@@ -1,0 +1,405 @@
+"""Demo-only Deriv Rise/Fall auto trader for NEBULA TRADER.
+
+Live-account endpoints are deliberately rejected. The process starts disarmed
+and only trades after an explicit authenticated start request.
+"""
+import json
+import os
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+import urllib.error
+from datetime import datetime, timezone
+from pathlib import Path
+
+import websocket
+
+ROOT = Path(__file__).resolve().parent
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+SYMBOL = "CRASH600"
+TIMEFRAME = "1m"
+DURATION_SECONDS = 120
+STRATEGY = "trend_momentum"
+STAKE = 1.0
+MAX_TRADES_PER_SESSION = 3
+MAX_SESSION_LOSS = 3.0
+MIN_SCORE = 4
+SCAN_INTERVAL_SECONDS = 5
+
+
+def _utc_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _credentials():
+    return {
+        "token": os.getenv("DERIV_API_TOKEN", "").strip(),
+        "app_id": os.getenv("DERIV_APP_ID", "").strip(),
+        "account_id": os.getenv("DERIV_ACCOUNT_ID", "").strip(),
+        "currency": os.getenv("DERIV_CURRENCY", "USD").strip().upper(),
+        "control_key": os.getenv("DERIV_AUTO_TRADER_KEY", "").strip(),
+        "enabled": os.getenv("DERIV_AUTO_TRADING_ENABLED", "").strip().lower() == "true",
+    }
+
+
+def _get_demo_ws_url():
+    cfg = _credentials()
+    if not cfg["enabled"]:
+        raise RuntimeError("Автоторговля не активирована в настройках сервера.")
+    missing = [k for k in ("token", "app_id", "account_id", "control_key") if not cfg[k]]
+    if missing:
+        raise RuntimeError("Не настроены обязательные секреты Deriv/контроля в Render Environment.")
+    if not cfg["account_id"].isalnum():
+        raise RuntimeError("Неверный формат DERIV_ACCOUNT_ID.")
+
+    url = "https://api.derivws.com/trading/v1/options/accounts/" + urllib.parse.quote(cfg["account_id"], safe="") + "/otp"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": "Bearer " + cfg["token"],
+            "Deriv-App-ID": cfg["app_id"],
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:240]
+        raise RuntimeError("Deriv OTP HTTP " + str(exc.code) + ": " + detail)
+
+    ws_url = ((payload.get("data") or {}).get("url") or payload.get("url") or "").strip()
+    parsed = urllib.parse.urlparse(ws_url)
+    # Hard safety boundary: no URL pointing at the real-account endpoint is accepted.
+    if parsed.scheme != "wss" or parsed.hostname != "api.derivws.com" or "/ws/demo" not in parsed.path:
+        raise RuntimeError("Deriv не подтвердил DEMO WebSocket. Реальные счета заблокированы.")
+    return ws_url
+
+
+class DemoAutoTrader:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.stop_event = threading.Event()
+        self.thread = None
+        self.state = {
+            "status": "disabled",
+            "armed": False,
+            "account_mode": "DEMO ONLY",
+            "symbol": SYMBOL,
+            "strategy": STRATEGY,
+            "timeframe": TIMEFRAME,
+            "duration_seconds": DURATION_SECONDS,
+            "stake": STAKE,
+            "currency": "USD",
+            "max_trades_per_session": MAX_TRADES_PER_SESSION,
+            "max_session_loss": MAX_SESSION_LOSS,
+            "trades_this_session": 0,
+            "wins": 0,
+            "losses": 0,
+            "realized_profit": 0.0,
+            "active_contract": None,
+            "last_signal": None,
+            "last_scan_at": None,
+            "last_trade_at": None,
+            "last_error": None,
+            "started_at": None,
+            "finished_at": None,
+            "trades": [],
+            "message": "Автоторговля выключена. Требуется настройка DEMO-доступа.",
+        }
+
+    def _configured(self):
+        c = _credentials()
+        return bool(c["enabled"] and c["token"] and c["app_id"] and c["account_id"] and c["control_key"])
+
+    def status(self):
+        with self.lock:
+            data = dict(self.state)
+            data["trades"] = list(self.state["trades"][-20:])
+            data["configured"] = self._configured()
+            data["enabled_by_admin"] = _credentials()["enabled"]
+            data["account_mode"] = "DEMO ONLY"
+            return data
+
+    def _check_control_key(self, supplied):
+        expected = _credentials()["control_key"]
+        if not expected or not supplied or not __import__("hmac").compare_digest(expected, supplied):
+            raise PermissionError("Неверный ключ управления. Проверь DERIV_AUTO_TRADER_KEY в Render.")
+
+    def _ws_call(self, ws, payload, expected_type, timeout=20):
+        req_id = int(time.time_ns() % 2_000_000_000) + 1
+        message = dict(payload)
+        message["req_id"] = req_id
+        ws.send(json.dumps(message))
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            raw = ws.recv()
+            if not raw:
+                continue
+            response = json.loads(raw)
+            if response.get("error"):
+                err = response["error"]
+                raise RuntimeError("Deriv " + str(err.get("code", "API")) + ": " + str(err.get("message", err))[:240])
+            if response.get("req_id") == req_id and response.get("msg_type") == expected_type:
+                return response
+        raise RuntimeError("Таймаут Deriv при ожидании " + expected_type)
+
+    def _validate_demo_connection(self):
+        ws_url = _get_demo_ws_url()
+        ws = websocket.create_connection(ws_url, timeout=15)
+        try:
+            self._ws_call(ws, {"ping": 1}, "ping", timeout=10)
+        finally:
+            ws.close()
+
+    def start(self, supplied_key):
+        self._check_control_key(supplied_key)
+        with self.lock:
+            if self.state["armed"] or self.state["status"] in ("starting", "running", "trading", "stopping"):
+                return self.status()
+        self._validate_demo_connection()
+        with self.lock:
+            self.stop_event.clear()
+            self.state.update({
+                "status": "running",
+                "armed": True,
+                "currency": _credentials()["currency"],
+                "trades_this_session": 0,
+                "wins": 0,
+                "losses": 0,
+                "realized_profit": 0.0,
+                "active_contract": None,
+                "last_signal": None,
+                "last_error": None,
+                "started_at": _utc_now(),
+                "finished_at": None,
+                "trades": [],
+                "message": "DEMO-режим включён. Ожидаю закрытую минутную свечу CRASH600.",
+            })
+            self.thread = threading.Thread(target=self._run, name="nebula-demo-auto-trader", daemon=True)
+            self.thread.start()
+            return self.status()
+
+    def stop(self, supplied_key):
+        self._check_control_key(supplied_key)
+        self.stop_event.set()
+        with self.lock:
+            self.state["armed"] = False
+            if self.state.get("active_contract"):
+                self.state["status"] = "stopping"
+                self.state["message"] = "Остановка запрошена. Текущий DEMO-контракт будет отслежен до экспирации; новые сделки запрещены."
+            else:
+                self.state["status"] = "stopped"
+                self.state["message"] = "Автоторговля остановлена. Новые сделки не открываются."
+                self.state["finished_at"] = _utc_now()
+            return self.status()
+
+    def _run(self):
+        last_candle_time = None
+        consecutive_errors = 0
+        try:
+            while not self.stop_event.is_set():
+                try:
+                    import main
+                    from strategy_lab import signal_for
+
+                    data = main.deriv_candles(SYMBOL, 60, count=300)
+                    candles = sorted(
+                        (c for c in data.get("candles", []) if c.get("closed")),
+                        key=lambda c: int(c["time"]),
+                    )
+                    if len(candles) < 70:
+                        raise RuntimeError("Недостаточно закрытых свечей для стратегии.")
+                    candle_time = int(candles[-1]["time"])
+                    if candle_time != last_candle_time:
+                        last_candle_time = candle_time
+                        signal = signal_for(candles, STRATEGY)
+                        with self.lock:
+                            self.state["last_scan_at"] = _utc_now()
+                            self.state["last_signal"] = {
+                                "symbol": SYMBOL,
+                                "signal": signal.get("signal") if signal else "HOLD",
+                                "score": signal.get("score") if signal else 0,
+                                "candle_time": candle_time,
+                            }
+                        if signal and signal.get("signal") == "BUY" and int(signal.get("score", 0)) >= MIN_SCORE:
+                            limits = main.deriv_rise_fall_durations(SYMBOL)
+                            supported = {x["seconds"] for x in limits.get("durations", [])}
+                            if DURATION_SECONDS not in supported:
+                                raise RuntimeError("CRASH600 сейчас не поддерживает экспирацию 120 секунд.")
+                            self._execute_demo_trade(signal, candle_time)
+                            consecutive_errors = 0
+                        else:
+                            consecutive_errors = 0
+                    time.sleep(SCAN_INTERVAL_SECONDS)
+                except Exception as exc:
+                    consecutive_errors += 1
+                    with self.lock:
+                        self.state["last_error"] = str(exc)[:300]
+                        self.state["message"] = "Ошибка проверки: " + str(exc)[:220]
+                    if consecutive_errors >= 3:
+                        raise RuntimeError("Три последовательные ошибки. Автоторговля остановлена: " + str(exc)[:180])
+                    time.sleep(min(15, 3 * consecutive_errors))
+        except Exception as exc:
+            with self.lock:
+                self.state["last_error"] = str(exc)[:300]
+                self.state["status"] = "error"
+                self.state["armed"] = False
+                self.state["message"] = str(exc)[:260]
+                self.state["finished_at"] = _utc_now()
+        finally:
+            with self.lock:
+                if self.state["status"] == "stopping" or self.stop_event.is_set():
+                    self.state["status"] = "stopped"
+                    self.state["armed"] = False
+                    self.state["finished_at"] = _utc_now()
+                    if not self.state["active_contract"]:
+                        self.state["message"] = "Автоторговля остановлена."
+                elif self.state["status"] == "running":
+                    self.state["status"] = "stopped"
+                    self.state["armed"] = False
+                    self.state["finished_at"] = _utc_now()
+
+    def _execute_demo_trade(self, signal, candle_time):
+        with self.lock:
+            if not self.state["armed"] or self.stop_event.is_set():
+                return
+            if self.state["active_contract"]:
+                return
+            if self.state["trades_this_session"] >= MAX_TRADES_PER_SESSION:
+                self.state["status"] = "stopped"
+                self.state["armed"] = False
+                self.state["message"] = "Лимит сделок за сессию достигнут."
+                self.stop_event.set()
+                return
+            if self.state["realized_profit"] <= -MAX_SESSION_LOSS:
+                self.state["status"] = "stopped"
+                self.state["armed"] = False
+                self.state["message"] = "Достигнут лимит убытка за сессию."
+                self.stop_event.set()
+                return
+            if self.state["last_trade_at"]:
+                last = datetime.fromisoformat(self.state["last_trade_at"])
+                if (datetime.now(timezone.utc) - last).total_seconds() < DURATION_SECONDS:
+                    return
+            self.state["status"] = "trading"
+            self.state["message"] = "Получаю цену контракта и открываю DEMO-сделку…"
+
+        cfg = _credentials()
+        ws_url = _get_demo_ws_url()
+        ws = websocket.create_connection(ws_url, timeout=20)
+        contract = None
+        try:
+            proposal_response = self._ws_call(ws, {
+                "proposal": 1,
+                "amount": STAKE,
+                "basis": "stake",
+                "contract_type": "CALL",
+                "currency": cfg["currency"],
+                "duration": DURATION_SECONDS,
+                "duration_unit": "s",
+                "underlying_symbol": SYMBOL,
+            }, "proposal", timeout=20)
+            proposal = proposal_response.get("proposal") or {}
+            proposal_id = proposal.get("id")
+            ask_price = float(proposal.get("ask_price", STAKE))
+            if not proposal_id or ask_price <= 0 or ask_price > STAKE + 0.000001:
+                raise RuntimeError("Deriv вернул некорректное предложение или цену выше лимита ставки.")
+            buy_response = self._ws_call(ws, {
+                "buy": str(proposal_id),
+                "price": ask_price,
+            }, "buy", timeout=20)
+            contract = buy_response.get("buy") or {}
+            contract_id = contract.get("contract_id")
+            if not contract_id:
+                raise RuntimeError("Deriv не вернул contract_id после покупки.")
+            trade = {
+                "contract_id": contract_id,
+                "symbol": SYMBOL,
+                "direction": "BUY",
+                "contract_type": "CALL",
+                "strategy": STRATEGY,
+                "score": int(signal.get("score", 0)),
+                "duration_seconds": DURATION_SECONDS,
+                "stake": float(contract.get("buy_price", ask_price)),
+                "currency": cfg["currency"],
+                "status": "open",
+                "opened_at": _utc_now(),
+                "candle_time": candle_time,
+                "profit": None,
+            }
+            with self.lock:
+                self.state["active_contract"] = trade
+                self.state["trades"].append(trade)
+                self.state["trades_this_session"] += 1
+                self.state["last_trade_at"] = trade["opened_at"]
+                self.state["message"] = "DEMO-контракт открыт. Отслеживаю результат до экспирации."
+
+            deadline = time.time() + DURATION_SECONDS + 90
+            final_contract = None
+            while time.time() < deadline:
+                response = self._ws_call(ws, {
+                    "proposal_open_contract": 1,
+                    "contract_id": contract_id,
+                }, "proposal_open_contract", timeout=20)
+                current = response.get("proposal_open_contract") or {}
+                final_contract = current
+                if current.get("is_sold") or current.get("is_expired"):
+                    break
+                time.sleep(4)
+            if not final_contract or not (final_contract.get("is_sold") or final_contract.get("is_expired")):
+                raise RuntimeError("Не удалось подтвердить закрытие контракта. Новые сделки остановлены до проверки портфеля.")
+
+            profit = float(final_contract.get("profit", 0.0))
+            won = profit > 0
+            with self.lock:
+                trade.update({
+                    "status": "won" if won else ("lost" if profit < 0 else "draw"),
+                    "profit": round(profit, 2),
+                    "closed_at": _utc_now(),
+                    "exit_price": final_contract.get("exit_tick"),
+                })
+                self.state["realized_profit"] = round(self.state["realized_profit"] + profit, 2)
+                if won:
+                    self.state["wins"] += 1
+                elif profit < 0:
+                    self.state["losses"] += 1
+                self.state["active_contract"] = None
+                self.state["status"] = "running"
+                self.state["message"] = "Контракт закрыт: " + trade["status"].upper() + " · результат " + str(round(profit, 2)) + " " + cfg["currency"]
+                if self.state["realized_profit"] <= -MAX_SESSION_LOSS:
+                    self.state["armed"] = False
+                    self.state["status"] = "stopped"
+                    self.state["message"] += ". Достигнут лимит убытка; автоторговля остановлена."
+                    self.stop_event.set()
+                elif self.state["trades_this_session"] >= MAX_TRADES_PER_SESSION:
+                    self.state["armed"] = False
+                    self.state["status"] = "stopped"
+                    self.state["message"] += ". Достигнут лимит сделок за сессию."
+                    self.stop_event.set()
+        except Exception:
+            # If buy succeeded but final status is unknown, fail closed and do not open more.
+            with self.lock:
+                if contract and contract.get("contract_id"):
+                    if self.state.get("active_contract"):
+                        self.state["active_contract"]["status"] = "unknown"
+                    self.state["status"] = "error"
+                    self.state["armed"] = False
+                    self.state["message"] = "Состояние контракта не подтверждено. Новые сделки заблокированы."
+                    self.state["last_error"] = "Не удалось безопасно подтвердить состояние контракта."
+                    self.stop_event.set()
+                else:
+                    self.state["status"] = "running"
+            raise
+        finally:
+            ws.close()
+
+
+manager = DemoAutoTrader()
