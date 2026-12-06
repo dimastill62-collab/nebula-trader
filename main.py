@@ -967,7 +967,6 @@ def mass_backtest_status():
 MINI_APP_HTML = r"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#080d18"><title>NEBULA TRADER</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{color-scheme:dark;--bg:#080d18;--panel:#111a2a;--line:#24334a;--muted:#91a1b8;--text:#edf4ff;--cyan:#5ce1f2;--green:#42dda2;--red:#ff7184;--amber:#ffc36f}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 80% -10%,#1b3153 0,transparent 42%),var(--bg);color:var(--text);font:14px Inter,system-ui,Segoe UI,sans-serif}
@@ -1006,7 +1005,6 @@ footer{text-align:center;color:#718099;font-size:10px;line-height:1.6;padding:20
 <footer>Сигнал выдаётся только при 5–6 независимых подтверждениях из 6<br>Уровень отражает число совпавших признаков, а не вероятность выигрыша.<br>NEBULA TRADER · QUANTUM AI</footer>
 </main>
 <script>
-const tg=window.Telegram&&window.Telegram.WebApp;if(tg){tg.ready();tg.expand();try{tg.setHeaderColor('#080d18');tg.setBackgroundColor('#080d18')}catch(e){}}
 let tf='1m',expirySeconds=60;
 document.querySelectorAll('#tf button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tf button').forEach(x=>x.classList.remove('active'));b.classList.add('active');tf=b.dataset.v});
 async function loadDurations(){
