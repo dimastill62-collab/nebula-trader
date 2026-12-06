@@ -76,7 +76,7 @@ def main_cli():
                     "test_signals", "test_wins", "test_losses", "test_accuracy",
                     "buy_wins", "buy_losses", "sell_wins", "sell_losses"]
     with asset_csv.open("w", newline="", encoding="utf-8-sig") as handle:
-        writer = csv.DictWriter(handle, fieldnames=asset_fields)
+        writer = csv.DictWriter(handle, fieldnames=asset_fields, extrasaction="ignore")
         writer.writeheader()
         for row in state.get("asset_results", []):
             directions = row.get("by_direction", {})
