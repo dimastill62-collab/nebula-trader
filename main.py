@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 # Deriv duration backtest progress is emitted to stdout for hosted runners.
 APP_NAME = "NEBULA TRADER · QUANTUM AI"
 VENUE = "binodex"
-DATA_PROVIDER = os.getenv("DATA_PROVIDER", "biquote").strip().lower()
+DATA_PROVIDER = os.getenv("DATA_PROVIDER", "deriv").strip().lower()
 DERIV_WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
 MAX_SCAN_ASSETS = max(1, min(500, int(os.getenv("MAX_SCAN_ASSETS", "100"))))
 CACHE_SECONDS = max(5, int(os.getenv("CANDLE_CACHE_SECONDS", "30")))
