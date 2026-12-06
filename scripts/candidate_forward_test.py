@@ -89,7 +89,8 @@ def main_cli():
         result["tick_window_start_utc"] = iso(times[0])
         result["tick_window_end_utc"] = iso(times[-1])
 
-        wins = losses = draws = skipped = 0
+        raw_wins = raw_losses = raw_draws = skipped = 0
+        raw_trades = []
         for idx in range(first_idx, len(candles)):
             candle = candles[idx]
             close_time = int(candle["time"]) + 60
@@ -111,14 +112,14 @@ def main_cli():
             exit_time, exit_price = times[exit_idx], prices[exit_idx]
             if exit_price > entry_price:
                 outcome = "WIN"
-                wins += 1
+                raw_wins += 1
             elif exit_price < entry_price:
                 outcome = "LOSS"
-                losses += 1
+                raw_losses += 1
             else:
                 outcome = "DRAW"
-                draws += 1
-            result["trades"].append({
+                raw_draws += 1
+            raw_trades.append({
                 "candle_close_utc": iso(close_time),
                 "entry_time_utc": iso(entry_time),
                 "exit_time_utc": iso(exit_time),
@@ -127,11 +128,30 @@ def main_cli():
                 "outcome": outcome,
             })
 
+        # Contracts last two minutes but signals are evaluated every minute.
+        # The primary metric therefore counts sequential, non-overlapping trades only.
+        accepted = []
+        next_allowed_entry = 0
+        overlap_excluded = 0
+        for trade in raw_trades:
+            entry_ts = int(datetime.fromisoformat(trade["entry_time_utc"]).timestamp())
+            exit_ts = int(datetime.fromisoformat(trade["exit_time_utc"]).timestamp())
+            if entry_ts < next_allowed_entry:
+                overlap_excluded += 1
+                continue
+            accepted.append(trade)
+            next_allowed_entry = exit_ts
+
+        wins = sum(t["outcome"] == "WIN" for t in accepted)
+        losses = sum(t["outcome"] == "LOSS" for t in accepted)
+        draws = sum(t["outcome"] == "DRAW" for t in accepted)
         n = wins + losses
         low, high = wilson(wins, losses)
+        raw_n = raw_wins + raw_losses
+        raw_low, raw_high = wilson(raw_wins, raw_losses)
         result.update({
             "status": "completed" if n >= MINIMUM_TRADES else "insufficient_sample",
-            "signals": wins + losses + draws,
+            "signals": len(accepted),
             "wins": wins,
             "losses": losses,
             "draws": draws,
@@ -139,11 +159,21 @@ def main_cli():
             "win_rate": round(100 * wins / n, 2) if n else None,
             "ci95_low": low,
             "ci95_high": high,
+            "raw_signals_including_overlaps": len(raw_trades),
+            "raw_wins": raw_wins,
+            "raw_losses": raw_losses,
+            "raw_draws": raw_draws,
+            "raw_win_rate": round(100 * raw_wins / raw_n, 2) if raw_n else None,
+            "raw_ci95_low": raw_low,
+            "raw_ci95_high": raw_high,
+            "overlapping_signals_excluded": overlap_excluded,
             "skipped_due_to_tick_boundary": skipped,
+            "trades": accepted,
+            "primary_metric": "Non-overlapping sequential contracts only",
         })
-        if result["trades"]:
-            result["first_trade_utc"] = result["trades"][0]["entry_time_utc"]
-            result["last_trade_utc"] = result["trades"][-1]["entry_time_utc"]
+        if accepted:
+            result["first_trade_utc"] = accepted[0]["entry_time_utc"]
+            result["last_trade_utc"] = accepted[-1]["entry_time_utc"]
     except Exception as exc:
         result.update({"status": "error", "error": str(exc)[:500]})
 
