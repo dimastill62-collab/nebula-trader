@@ -552,6 +552,40 @@ _duration_backtest_state = {
 }
 _duration_backtest_lock = threading.Lock()
 
+# Keep completed backtest snapshots across application-process restarts on the
+# same Render instance. The endpoint remains the source of truth while running.
+_DURATION_STATE_FILE = os.getenv("DURATION_BACKTEST_STATE_FILE", "/tmp/nebula_duration_backtest.json")
+
+
+def _save_duration_backtest_state():
+    try:
+        temporary = _DURATION_STATE_FILE + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(_duration_backtest_state, handle, ensure_ascii=False)
+        os.replace(temporary, _DURATION_STATE_FILE)
+    except Exception as exc:
+        print("[duration-backtest] Не удалось сохранить снимок: " + str(exc)[:180], flush=True)
+
+
+def _restore_duration_backtest_state():
+    try:
+        with open(_DURATION_STATE_FILE, "r", encoding="utf-8") as handle:
+            saved = json.load(handle)
+        if isinstance(saved, dict) and saved.get("status") in ("completed", "failed", "running", "starting"):
+            if saved.get("status") in ("running", "starting"):
+                saved["status"] = "interrupted"
+                saved["message"] = "Процесс перезапустился во время бэктеста. Последний сохранённый снимок восстановлен."
+                saved["finished_at"] = datetime.now(timezone.utc).isoformat()
+            return saved
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+_restored_duration_state = _restore_duration_backtest_state()
+if _restored_duration_state:
+    _duration_backtest_state.update(_restored_duration_state)
+
 
 def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=None, duration_filter=None):
     global _duration_backtest_state
@@ -591,6 +625,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=
             "finished_at": None,
             "message": "Загружаю минутные свечи и тики для проверки девяти экспираций."
         })
+        _save_duration_backtest_state()
         asset_results = []
         for item in symbols:
             symbol = item.get("symbol") or item.get("underlying_symbol")
@@ -744,6 +779,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=
                 ))
             _duration_backtest_state["durations"] = _duration_rows
             _duration_backtest_state["asset_results"] = asset_results
+            _save_duration_backtest_state()
             _duration_backtest_state["message"] = (
                 "Обработано активов: " + str(_duration_backtest_state["assets_done"]) +
                 "/" + str(len(symbols)) + "."
@@ -766,10 +802,19 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=
                 "; ошибок данных: " + str(_duration_backtest_state.get("errors", 0)) +
                 ". Точность рассчитана по тикам без ничьих."
             )
+        _save_duration_backtest_state()
+        print("[duration-backtest] FINAL_SUMMARY " + json.dumps({
+            "status": _duration_backtest_state["status"],
+            "assets_total": _duration_backtest_state["assets_total"],
+            "assets_done": _duration_backtest_state["assets_done"],
+            "errors": _duration_backtest_state["errors"],
+            "durations": _duration_backtest_state["durations"]
+        }, ensure_ascii=False, separators=(",", ":")), flush=True)
     except Exception as exc:
         _duration_backtest_state["status"] = "failed"
         _duration_backtest_state["finished_at"] = datetime.now(timezone.utc).isoformat()
         _duration_backtest_state["message"] = "Бэктест экспираций остановлен: " + str(exc)[:240]
+        _save_duration_backtest_state()
 
 
 
