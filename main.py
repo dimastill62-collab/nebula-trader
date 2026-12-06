@@ -600,7 +600,10 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                 # is used only for exact entry/expiry prices. 5,000 ticks often cover
                 # far fewer than 70 minutes on Synthetic indices.
                 candle_data = deriv_candles(symbol, 60, count=500)
-                candles = [c for c in candle_data.get("candles", []) if c.get("closed")]
+                candles = sorted(
+                    (c for c in candle_data.get("candles", []) if c.get("closed")),
+                    key=lambda candle: int(candle["time"])
+                )
                 ticks = deriv_tick_history(symbol, tick_count)
                 tick_times = [x[0] for x in ticks]
                 tick_prices = [x[1] for x in ticks]
@@ -835,7 +838,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
 <div class="grid"><div class="stat">Активы<b id="assets">0/0</b></div><div class="stat">Без экспирации<b id="unsupported">0</b></div><div class="stat">Ошибки<b id="errors">0</b></div><div class="stat">Источник<b>Deriv ticks</b></div><div class="stat">Сроки<b>9</b></div></div>
 <div class="panel"><h3>Результаты по экспирации</h3><div style="overflow:auto"><table><thead><tr><th>Экспирация</th><th>Поддерживают активы</th><th>Сигналы</th><th>W</th><th>L</th><th>D</th><th>Точность</th><th>95% CI</th><th>OOS W/L</th><th>OOS accuracy</th><th>BUY W/L</th><th>SELL W/L</th><th>Макс. серия L</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <div class="panel"><h3>Диагностика ошибок</h3><pre id="errlist" style="white-space:pre-wrap;overflow-wrap:anywhere;color:#ffb6b6">Ожидание диагностики…</pre></div>
-<p class="muted">Вход — первый доступный тик после закрытия сигнальной минутной свечи; выход — первый тик на/после срока экспирации. Ничьи не входят в точность. Ограничение истории тиков может дать меньше наблюдений на некоторых активах. Результат не является прогнозом доходности.</p></main>
+<p class="muted">Вход — первый доступный тик после закрытия сигнальной минутной свечи; выход — первый тик на/после срока экспирации. Ничьи не входят в точность. Для каждого инструмента отдельно показана хронологическая проверка: первые 70% истории — train, последние 30% — нетронутый out-of-sample test. Если в тестовом окне мало сигналов, выводы ненадёжны. Результат не является прогнозом доходности.</p></main>
 <script>
 const $=id=>document.getElementById(id);
 function render(d){const pct=d.assets_total?Math.round(d.assets_done/d.assets_total*100):0;
