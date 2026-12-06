@@ -553,14 +553,18 @@ _duration_backtest_state = {
 _duration_backtest_lock = threading.Lock()
 
 
-def run_mass_duration_backtest(max_assets=0, tick_count=15000):
+def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=None, duration_filter=None):
     global _duration_backtest_state
     try:
         if DATA_PROVIDER != "deriv":
             raise RuntimeError("Тест экспираций 15–300 секунд требует исторических тиков Deriv.")
         symbols, total = get_catalogue()
-        if max_assets > 0:
+        if selected_symbols:
+            wanted = set(selected_symbols)
+            symbols = [item for item in symbols if (item.get("symbol") or item.get("underlying_symbol")) in wanted]
+        if max_assets > 0 and not selected_symbols:
             symbols = symbols[:max_assets]
+        duration_presets = [duration_filter] if duration_filter else _DURATION_PRESETS
         stats = {
             duration: {
                 "seconds": duration, "label": format_contract_duration(duration),
@@ -574,13 +578,14 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                     "train": {"signals": 0, "wins": 0, "losses": 0, "draws": 0},
                     "test": {"signals": 0, "wins": 0, "losses": 0, "draws": 0}
                 }
-            } for duration in _DURATION_PRESETS
+            } for duration in duration_presets
         }
         _duration_backtest_state.update({
             "status": "running", "provider": "Deriv public tick history · Synthetic markets",
             "assets_total": len(symbols), "assets_done": 0, "errors": 0,
             "asset_errors": [], "unsupported_assets": [],
             "tick_count_per_asset": tick_count, "ticks_received": 0,
+            "selected_symbols": list(selected_symbols or []), "requested_durations": list(duration_presets),
             "durations": list(stats.values()),
             "started_at": datetime.now(timezone.utc).isoformat(),
             "finished_at": None,
@@ -613,7 +618,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                 # Chronological 70/30 split; the later 30% is untouched
                 # out-of-sample reporting, not used to tune signal conditions.
                 split_index = max(70, int(len(candles) * 0.70))
-                per_asset_streak = {duration: 0 for duration in _DURATION_PRESETS}
+                per_asset_streak = {duration: 0 for duration in duration_presets}
                 asset_stats = {d: {"wins": 0, "losses": 0, "draws": 0,
                     "by_direction": {"BUY": {"wins": 0, "losses": 0, "draws": 0}, "SELL": {"wins": 0, "losses": 0, "draws": 0}},
                     "by_period": {"train": {"wins": 0, "losses": 0, "draws": 0}, "test": {"wins": 0, "losses": 0, "draws": 0}},
@@ -635,7 +640,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000):
                     entry_price = tick_prices[entry_idx]
                     direction = signal["signal"]
                     period = "train" if idx < split_index else "test"
-                    for duration in _DURATION_PRESETS:
+                    for duration in duration_presets:
                         if duration not in supported_durations:
                             continue
                         exit_idx = bisect.bisect_left(tick_times, entry_time + duration)
@@ -893,14 +898,19 @@ boot();
 
 @app.post("/api/backtest/durations/start")
 @app.get("/api/backtest/durations/start")
-def start_duration_backtest(max_assets: int = Query(0)):
+def start_duration_backtest(max_assets: int = Query(0), symbols: str = Query(""), duration: int = Query(0)):
     if max_assets < 0 or max_assets > 500:
         return JSONResponse(status_code=400, content={"message": "max_assets: 0–500."})
+    if duration not in (0, *_DURATION_PRESETS):
+        return JSONResponse(status_code=400, content={"message": "duration must be 0 or one of the supported Rise/Fall durations."})
+    selected_symbols = list(dict.fromkeys(x.strip().upper() for x in symbols.split(",") if x.strip()))
+    if len(selected_symbols) > 20:
+        return JSONResponse(status_code=400, content={"message": "Можно выбрать не более 20 активов."})
     with _duration_backtest_lock:
         if _duration_backtest_state.get("status") in ("running", "starting"):
             return JSONResponse(status_code=409, content={"message": "Мультиэкспирационный бэктест уже выполняется.", "status": _duration_backtest_state})
         _duration_backtest_state["status"] = "starting"
-        thread = threading.Thread(target=run_mass_duration_backtest, args=(max_assets, 15000), daemon=True)
+        thread = threading.Thread(target=run_mass_duration_backtest, args=(max_assets, 15000, selected_symbols or None, duration or None), daemon=True)
         thread.start()
     return {"ok": True, "message": "Массовый бэктест экспираций запущен.", "status": _duration_backtest_state}
 
