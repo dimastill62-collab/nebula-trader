@@ -24,7 +24,7 @@ APP_NAME = "NEBULA TRADER · QUANTUM AI"
 VENUE = "binodex"
 DATA_PROVIDER = os.getenv("DATA_PROVIDER", "biquote").strip().lower()
 DERIV_WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
-MAX_SCAN_ASSETS = max(1, min(500, int(os.getenv("MAX_SCAN_ASSETS", "500"))))
+MAX_SCAN_ASSETS = max(1, min(500, int(os.getenv("MAX_SCAN_ASSETS", "100"))))
 CACHE_SECONDS = max(5, int(os.getenv("CANDLE_CACHE_SECONDS", "30")))
 
 app = FastAPI(title=APP_NAME, version="2.0.0")
@@ -57,7 +57,7 @@ footer{padding:28px 2px;color:#65738a;font-size:10px;display:flex;justify-conten
 @media(max-width:480px){.topright .hide{display:none}.statusbox{width:100%}}
 </style></head><body><main class="shell">
 <header class="top"><div class="brand"><div class="logo">N</div><div>NEBULA TRADER<small>POWERED BY QUANTUM AI</small></div></div><div class="topright"><span class="hide">MARKET INTELLIGENCE</span><span class="live"><i class="dot"></i><span id="feedLabel">CHECKING FEED</span></span></div></header>
-<section class="hero"><div><div class="eyebrow">QUANTUM AI / SIGNAL ENGINE 01</div><h1>See the market.<br><span style="color:var(--cyan)">Read the move.</span></h1><p>Аналитический агент для реальных рынков Forex, Crypto, Metals и Indices. Использует бесплатные публичные котировки biquote и исторические свечи. Только аналитика — без автоматических сделок. Проверяет тренд, импульс и волатильность.</p></div><div class="statusbox"><span>DATA CONNECTION</span><strong id="connection">Проверяем Deriv…</strong></div></section>
+<section class="hero"><div><div class="eyebrow">QUANTUM AI / SIGNAL ENGINE 01</div><h1>See the market.<br><span style="color:var(--cyan)">Read the move.</span></h1><p>Аналитический агент для реальных рынков Forex, Crypto, Metals и Indices. Использует бесплатные публичные котировки biquote и исторические свечи. Только аналитика — без автоматических сделок. Проверяет тренд, импульс и волатильность.</p></div><div class="statusbox"><span>DATA CONNECTION</span><strong id="connection">Проверяем источник…</strong></div></section>
 <section class="grid"><div class="panel"><div class="panelhead"><h2>MARKET SCANNER / FREE MARKET DATA</h2><span class="sub" id="assetCount">— instruments</span></div>
 <div class="panelhead" style="margin:22px 0 10px"><h2>TIMEFRAME</h2><span class="sub">Свечи рынка</span></div><div class="controls"><button class="tf active" data-tf="1m">1 MIN</button><button class="tf" data-tf="5m">5 MIN</button><button class="tf" data-tf="15m">15 MIN</button></div>
 <button class="scan" id="scan" disabled>RUN QUANTUM AI SCAN</button><div class="notice" id="notice">Используются бесплатные публичные котировки biquote. Сигналы не создаются при устаревшей истории, пропусках или недостатке данных.</div><div class="results" id="results"></div></div>
@@ -994,14 +994,14 @@ footer{text-align:center;color:#718099;font-size:10px;line-height:1.6;padding:20
 </style></head><body><main>
 <header><div class="brand">NEBULA TRADER<small>QUANTUM AI · MARKET INTELLIGENCE</small></div><div class="pill">● READ ONLY</div></header>
 <h1>Рынок под контролем.<br><span style="color:var(--cyan)">Сигналы в одном окне.</span></h1>
-<p class="lead">Аналитика Deriv Rise/Fall. Сигналы не гарантируют результат; автосделки отключены.</p>
+<p class="lead">Аналитика реальных рынков Forex, Crypto, Metals и Indices. Это источник котировок, а не брокер; автосделки отключены.</p>
 <div class="grid2">
 <section class="panel"><div class="label">ВЫБОР АКТИВА</div><select id="asset"><option>Загружаем инструменты…</option></select>
 <div class="label">ТАЙМФРЕЙМ</div><div class="seg" id="tf"><button data-v="1m" class="active">1 мин</button><button data-v="5m">5 мин</button><button data-v="15m">15 мин</button></div>
-<div class="label">ЭКСПИРАЦИЯ RISE/FALL · ПО ДОПУСКУ АКТИВА</div><div class="seg" id="expiry"><span class="muted">Загружаем допустимые длительности…</span></div>
+<div class="label">ГОРИЗОНТ ОЦЕНКИ · 1 / 5 / 15 МИН</div><div class="seg" id="expiry"><span class="muted">Загружаем допустимые длительности…</span></div>
 <button class="primary" id="one">ПОЛУЧИТЬ СИГНАЛ</button><div class="status" id="oneStatus">Выбери актив и параметры.</div><div id="oneResult"></div></section>
 <section class="panel"><div class="label">СКАНЕР РЫНКА</div><div class="stats"><div class="stat"><b id="checked">—</b><span>ПРОВЕРЕНО</span></div><div class="stat"><b id="buys">—</b><span>BUY</span></div><div class="stat"><b id="sells">—</b><span>SELL</span></div></div>
-<button class="primary" id="scan" style="margin-top:14px">СКАНИРОВАТЬ ВСЕ РЫНКИ</button><div class="status" id="scanStatus">Сканирование использует актуальные свечи Deriv.</div><div id="results"></div></section>
+<button class="primary" id="scan" style="margin-top:14px">СКАНИРОВАТЬ ВСЕ РЫНКИ</button><div class="status" id="scanStatus">Сканирование использует актуальные публичные котировки реального рынка.</div><div id="results"></div></section>
 </div>
 <footer>Сигнал выдаётся только при 5–6 независимых подтверждениях из 6<br>Уровень отражает число совпавших признаков, а не вероятность выигрыша.<br>NEBULA TRADER · QUANTUM AI</footer>
 </main>
@@ -1131,7 +1131,6 @@ def status():
     if DATA_PROVIDER == "biquote":
         try:
             assets, total = get_catalogue()
-            biquote_provider.health()
             return {"connected": bool(assets), "provider": "biquote · free public market data",
                     "asset_count": len(assets), "catalogue_total": total,
                     "message": "biquote connected. Real-market indicative quotes; active symbols: " + str(len(assets)) + ". No API key required."}
@@ -1187,6 +1186,10 @@ def scan(timeframe: str = Query("1m")):
         for item in symbols:
             symbol = item.get("symbol") or item.get("underlying_symbol")
             if symbol:
+                if DATA_PROVIDER == "biquote" and item.get("open") is False:
+                    results.append({"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
+                                    "reason": "Сейчас нет свежих котировок для этого инструмента."})
+                    continue
                 try:
                     results.append(analyze_symbol(symbol, timeframe, seconds))
                 except Exception as exc:
@@ -1261,6 +1264,10 @@ def quantum_scan(timeframe="1m"):
     for item in symbols:
         symbol = item.get("symbol") or item.get("underlying_symbol")
         if not symbol:
+            continue
+        if DATA_PROVIDER == "biquote" and item.get("open") is False:
+            results.append({"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—",
+                            "atr": "—", "reason": "Сейчас нет свежих котировок для этого инструмента."})
             continue
         try:
             results.append(analyze_symbol(symbol, timeframe, seconds))
@@ -1347,7 +1354,7 @@ def selected_signal_text(result, timeframe, expiry_seconds):
         "Актив: <b>" + escape(str(result.get("symbol", "—"))) + "</b>\n"
         "Направление: <b>" + label + "</b>\n"
         "Таймфрейм: <b>" + escape(timeframe) + "</b>\n"
-        "Экспирация Rise/Fall: <b>" + escape(expiry_label) + "</b>\n"
+        ("Горизонт оценки: <b>" if DATA_PROVIDER == "biquote" else "Экспирация Rise/Fall: <b>") + escape(expiry_label) + "</b>\n"
         "Цена: <code>" + escape(str(result.get("price", "—"))) + "</code>\n"
         "Сила сетапа: <b>" + escape(str(result.get("score", 0))) + "/6</b> · RSI "
         + escape(str(result.get("rsi", "—"))) + " · ADX " + escape(str(result.get("adx", "—"))) + "\n\n"
@@ -1416,7 +1423,7 @@ async def process_telegram_update(update):
             return
         if action in ("/start", "/help", "help"):
             tg_send(chat_id,
-                "🧠 <b>NEBULA TRADER</b>\nQuantum AI · анализ рынков Deriv\n\n"
+                "🧠 <b>NEBULA TRADER</b>\nQuantum AI · анализ рынков " + escape(DATA_PROVIDER.upper()) + "\n\n"
                 "Команды:\n/scan — сканировать доступные инструменты\n/best — лучший текущий BUY/SELL сетап\n"
                 "/assets — выбрать актив и экспирацию\n/signal SYMBOL — анализ конкретного актива\n/help — помощь\n\n"
                 "Только аналитика, без автоматических сделок.", bot_keyboard())
