@@ -47,17 +47,66 @@ def _credentials():
     }
 
 
+def _resolve_demo_account_id(cfg):
+    """Resolve and verify a DEMO Options account using the Trade-scoped PAT."""
+    accounts_url = "https://api.derivws.com/trading/v1/options/accounts"
+    req = urllib.request.Request(
+        accounts_url,
+        headers={
+            "Authorization": "Bearer " + cfg["token"],
+            "Deriv-App-ID": cfg["app_id"],
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:240]
+        raise RuntimeError("Deriv accounts HTTP " + str(exc.code) + ": " + detail)
+
+    data = payload.get("data", [])
+    if isinstance(data, dict):
+        data = data.get("accounts", [data])
+    if not isinstance(data, list):
+        raise RuntimeError("Deriv вернул неожиданный формат списка счетов.")
+
+    demo_accounts = [
+        item for item in data
+        if isinstance(item, dict)
+        and str(item.get("account_type", "")).lower() == "demo"
+        and str(item.get("status", "active")).lower() == "active"
+    ]
+    requested = cfg["account_id"]
+    if requested:
+        match = next((a for a in demo_accounts if str(a.get("account_id", "")) == requested), None)
+        if not match:
+            raise RuntimeError("DERIV_ACCOUNT_ID не найден среди активных DEMO-счетов. Реальные счета заблокированы.")
+        return requested
+
+    usd_accounts = [a for a in demo_accounts if str(a.get("currency", "")).upper() == "USD"]
+    candidates = usd_accounts or demo_accounts
+    if len(candidates) != 1:
+        if not candidates:
+            raise RuntimeError("Deriv не вернул активный DEMO Options-счёт.")
+        raise RuntimeError("Найдено несколько DEMO-счетов. Укажи нужный ID в DERIV_ACCOUNT_ID в Render.")
+    account_id = str(candidates[0].get("account_id", "")).strip()
+    if not account_id or not account_id.isalnum():
+        raise RuntimeError("Deriv вернул некорректный ID DEMO-счёта.")
+    return account_id
+
+
 def _get_demo_ws_url():
     cfg = _credentials()
     if not cfg["enabled"]:
         raise RuntimeError("Автоторговля не активирована в настройках сервера.")
-    missing = [k for k in ("token", "app_id", "account_id", "control_key") if not cfg[k]]
+    missing = [k for k in ("token", "app_id", "control_key") if not cfg[k]]
     if missing:
         raise RuntimeError("Не настроены обязательные секреты Deriv/контроля в Render Environment.")
-    if not cfg["account_id"].isalnum():
-        raise RuntimeError("Неверный формат DERIV_ACCOUNT_ID.")
+    account_id = _resolve_demo_account_id(cfg)
 
-    url = "https://api.derivws.com/trading/v1/options/accounts/" + urllib.parse.quote(cfg["account_id"], safe="") + "/otp"
+    url = "https://api.derivws.com/trading/v1/options/accounts/" + urllib.parse.quote(account_id, safe="") + "/otp"
     req = urllib.request.Request(
         url,
         headers={
@@ -117,7 +166,7 @@ class DemoAutoTrader:
 
     def _configured(self):
         c = _credentials()
-        return bool(c["enabled"] and c["token"] and c["app_id"] and c["account_id"] and c["control_key"])
+        return bool(c["enabled"] and c["token"] and c["app_id"] and c["control_key"])
 
     def status(self):
         with self.lock:
