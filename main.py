@@ -110,12 +110,27 @@ _DERIV_LAST_REQUEST = 0.0
 def deriv_request(payload, expected_type, timeout=15):
     """Read-only, gently rate-limited request to Deriv's public market-data WebSocket."""
     global _DERIV_LAST_REQUEST
-    with _DERIV_RATE_LOCK:
-        wait = 0.28 - (time.monotonic() - _DERIV_LAST_REQUEST)
-        if wait > 0:
-            time.sleep(wait)
-        _DERIV_LAST_REQUEST = time.monotonic()
-    ws = websocket.create_connection(DERIV_WS_URL, timeout=timeout)
+    ws = None
+    last_error = None
+    for attempt in range(5):
+        with _DERIV_RATE_LOCK:
+            # One new public WebSocket handshake per second avoids Deriv's
+            # connection-rate limiter during long catalogue backtests.
+            wait = 1.05 - (time.monotonic() - _DERIV_LAST_REQUEST)
+            if wait > 0:
+                time.sleep(wait)
+            _DERIV_LAST_REQUEST = time.monotonic()
+        try:
+            ws = websocket.create_connection(DERIV_WS_URL, timeout=timeout)
+            break
+        except Exception as exc:
+            last_error = exc
+            detail = str(exc)
+            if ("429" not in detail and "503" not in detail) or attempt == 4:
+                raise
+            time.sleep(2 ** attempt * 3)
+    if ws is None:
+        raise RuntimeError("Deriv WebSocket connection failed after retries: " + str(last_error))
     try:
         request_id = int(time.time() * 1000) % 2147483647
         payload = dict(payload)
@@ -152,7 +167,8 @@ def deriv_catalogue():
         # Keep this project strictly on Deriv Synthetic markets.
         # OTC_* symbols belong to a different OTC catalogue and are not part
         # of the Synthetic Rise/Fall validation universe.
-        if symbol and not symbol.startswith("OTC_") and symbol not in seen:
+        # Deriv Synthetic markets only; exclude Forex, OTC and other market classes.
+        if (symbol and item.get("market") == "synthetic_index" and symbol not in seen):
             seen.add(symbol)
             available.append(item)
     return available[:MAX_SCAN_ASSETS], len(available)
