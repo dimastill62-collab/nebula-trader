@@ -340,82 +340,61 @@ class DemoAutoTrader:
             return self.status()
 
     def _run(self):
-        last_candle_times = {}
-        last_batch_scan = 0.0
+        last_candle_time = None
         consecutive_errors = 0
         try:
             while not self.stop_event.is_set():
                 try:
-                    if time.time() - last_batch_scan < 50:
-                        time.sleep(SCAN_INTERVAL_SECONDS)
-                        continue
-                    last_batch_scan = time.time()
                     import main
                     from strategy_lab import signal_for
-                    symbols = _candidate_symbols(main)
-                    if not symbols:
-                        raise RuntimeError("Deriv не вернул подходящие синтетические индексы.")
                     with self.lock:
-                        chosen_duration = int(self.state["duration_seconds"])
                         if self.state["active_contract"]:
-                            self.state["message"] = "Открытый DEMO-контракт отслеживается; новые входы запрещены."
+                            self.state["message"] = "Открытый DEMO-контракт CRASH600 отслеживается; новые входы запрещены."
+                            time.sleep(SCAN_INTERVAL_SECONDS)
                             continue
-                        self.state["message"] = "Сканирую " + str(len(symbols)) + " синтетических индексов; выбираю лучший BUY/SELL…"
-                    candidates = []
-                    checked = 0
-                    errors = []
-                    for symbol in symbols:
-                        if self.stop_event.is_set():
-                            break
-                        try:
-                            data = main.deriv_candles(symbol, 60, count=300)
-                            candles = sorted((c for c in data.get("candles", []) if c.get("closed")), key=lambda c: int(c["time"]))
-                            if len(candles) < 70:
-                                continue
-                            candle_time = int(candles[-1]["time"])
-                            if candle_time == last_candle_times.get(symbol):
-                                continue
-                            last_candle_times[symbol] = candle_time
-                            signal = signal_for(candles, STRATEGY) or {"signal": "HOLD", "score": 0}
-                            direction = str(signal.get("signal", "HOLD")).upper()
-                            score = int(signal.get("score", 0))
-                            checked += 1
-                            print(f"[NEBULA] {symbol} candle={candle_time} signal={direction} score={score}/{MIN_SCORE}", flush=True)
-                            if direction in ("BUY", "SELL") and score >= MIN_SCORE:
-                                durations = main.deriv_rise_fall_durations(symbol).get("durations", [])
-                                if chosen_duration not in {x["seconds"] for x in durations}:
-                                    continue
-                                candidates.append((score, float(signal.get("adx") or 0), symbol, candle_time, direction, signal))
-                        except Exception as symbol_error:
-                            errors.append(symbol + ": " + str(symbol_error)[:100])
-                            print("[NEBULA] asset_scan_skip=" + symbol + " " + str(symbol_error)[:180], flush=True)
-                    with self.lock:
-                        self.state["last_scan_at"] = _utc_now()
-                        best_candidate = max(candidates, key=lambda x: (x[0], x[1])) if candidates else None
-                        self.state["last_signal"] = {
-                            "symbol": best_candidate[2] if best_candidate else "MULTI-SYNTHETIC",
-                            "signal": best_candidate[4] if best_candidate else "HOLD",
-                            "score": best_candidate[0] if best_candidate else 0,
-                            "checked": checked,
-                            "candidates": len(candidates),
-                        }
-                    if best_candidate:
-                        score, adx, symbol, candle_time, direction, signal = best_candidate
+                        chosen_duration = int(self.state["duration_seconds"])
+                    data = main.deriv_candles(SYMBOL, 60, count=300)
+                    candles = sorted(
+                        (c for c in data.get("candles", []) if c.get("closed")),
+                        key=lambda c: int(c["time"]),
+                    )
+                    if len(candles) < 70:
+                        raise RuntimeError("Недостаточно закрытых свечей CRASH600 для стратегии.")
+                    candle_time = int(candles[-1]["time"])
+                    if candle_time != last_candle_time:
+                        last_candle_time = candle_time
+                        signal = signal_for(candles, STRATEGY) or {"signal": "HOLD", "score": 0}
+                        direction = str(signal.get("signal", "HOLD")).upper()
+                        score = int(signal.get("score", 0))
                         with self.lock:
-                            self.state["message"] = f"Лучший сигнал: {symbol} {direction} {score}/5 · открываю одну DEMO-сделку…"
-                        self._execute_demo_trade(signal, candle_time, symbol, direction)
-                        consecutive_errors = 0
-                    else:
-                        detail = (" Ошибок отдельных активов: " + str(len(errors)) + ".") if errors else ""
-                        with self.lock:
-                            self.state["message"] = f"Проверено новых свечей: {checked}/{len(symbols)} · подходящих BUY/SELL нет. Жду следующий цикл.{detail}"
-                        consecutive_errors = 0
+                            self.state["last_scan_at"] = _utc_now()
+                            self.state["last_signal"] = {
+                                "symbol": SYMBOL,
+                                "signal": direction,
+                                "score": score,
+                                "candle_time": candle_time,
+                            }
+                        print(f"[NEBULA] {SYMBOL} candle={candle_time} signal={direction} score={score}/{MIN_SCORE}", flush=True)
+                        if direction == "BUY" and score >= MIN_SCORE:
+                            supported = {x["seconds"] for x in main.deriv_rise_fall_durations(SYMBOL).get("durations", [])}
+                            if chosen_duration not in supported:
+                                raise RuntimeError("CRASH600 сейчас не поддерживает выбранную экспирацию.")
+                            with self.lock:
+                                self.state["message"] = f"CRASH600 BUY {score}/5 · проверяю DEMO-контракт…"
+                            self._execute_demo_trade(signal, candle_time, SYMBOL, "BUY")
+                            consecutive_errors = 0
+                        else:
+                            reason = "разрешён только BUY/CALL" if direction != "BUY" else f"score ниже порога {MIN_SCORE}"
+                            with self.lock:
+                                self.state["message"] = f"CRASH600: сигнал {direction} {score} · пропущен ({reason}). Жду следующую закрытую минутную свечу."
+                            consecutive_errors = 0
+                    time.sleep(SCAN_INTERVAL_SECONDS)
                 except Exception as exc:
                     consecutive_errors += 1
                     print(f"[NEBULA] scan_error={str(exc)[:240]}", flush=True)
                     with self.lock:
                         self.state["last_error"] = str(exc)[:300]
-                        self.state["message"] = "Ошибка проверки: " + str(exc)[:220]
+                        self.state["message"] = "Ошибка проверки CRASH600: " + str(exc)[:220]
                     if consecutive_errors >= 3:
                         raise RuntimeError("Три последовательные ошибки. Автоторговля остановлена: " + str(exc)[:180])
                     time.sleep(min(15, 3 * consecutive_errors))
@@ -447,8 +426,8 @@ class DemoAutoTrader:
 
     def _execute_demo_trade(self, signal, candle_time, symbol=SYMBOL, direction="BUY"): 
         direction = str(direction or signal.get("signal", "BUY")).upper()
-        if direction not in ("BUY", "SELL"):
-            raise ValueError("Недопустимое направление сделки.")
+        if direction != "BUY":
+            raise ValueError("В этом модуле разрешены только BUY/CALL.")
         contract_type = "CALL" if direction == "BUY" else "PUT"
         with self.lock:
             if not self.state["armed"] or self.stop_event.is_set():
