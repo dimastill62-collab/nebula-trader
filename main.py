@@ -12,7 +12,12 @@ from datetime import datetime, timezone
 from html import escape
 import bisect
 import threading
+import sys
 import websocket
+
+SCRIPTS_DIR = os.path.join(os.path.dirname(__file__), "scripts")
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
 
 from fastapi import FastAPI, Query, Request, BackgroundTasks
 from fastapi.responses import HTMLResponse, JSONResponse
