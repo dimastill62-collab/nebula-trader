@@ -557,30 +557,86 @@ _duration_backtest_state = {
 }
 _duration_backtest_lock = threading.Lock()
 
-# Keep completed backtest snapshots across application-process restarts on the
-# same Render instance. The endpoint remains the source of truth while running.
+# Durable checkpoint: Postgres survives Render instance replacement and deploys.
 _DURATION_STATE_FILE = os.getenv("DURATION_BACKTEST_STATE_FILE", "/tmp/nebula_duration_backtest.json")
+_DURATION_DB_TABLE = "public.nebula_duration_backtest_checkpoint"
+
+
+def _checkpoint_db():
+    dsn = os.getenv("DATABASE_URL", "").strip()
+    if not dsn:
+        return None
+    import psycopg2
+    if "sslmode=" not in dsn:
+        dsn += ("&" if "?" in dsn else "?") + "sslmode=require"
+    return psycopg2.connect(dsn, connect_timeout=8)
 
 
 def _save_duration_backtest_state():
+    payload = json.dumps(_duration_backtest_state, ensure_ascii=False)
     try:
         temporary = _DURATION_STATE_FILE + ".tmp"
         with open(temporary, "w", encoding="utf-8") as handle:
-            json.dump(_duration_backtest_state, handle, ensure_ascii=False)
+            handle.write(payload)
         os.replace(temporary, _DURATION_STATE_FILE)
     except Exception as exc:
-        print("[duration-backtest] Не удалось сохранить снимок: " + str(exc)[:180], flush=True)
+        print("[duration-backtest] File checkpoint warning: " + str(exc)[:160], flush=True)
+    conn = None
+    try:
+        conn = _checkpoint_db()
+        if conn is None:
+            return
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(f"""
+                    CREATE TABLE IF NOT EXISTS {_DURATION_DB_TABLE} (
+                        checkpoint_id smallint PRIMARY KEY DEFAULT 1 CHECK (checkpoint_id = 1),
+                        payload jsonb NOT NULL,
+                        updated_at timestamptz NOT NULL DEFAULT now()
+                    )
+                """)
+                cur.execute(f"""
+                    INSERT INTO {_DURATION_DB_TABLE} (checkpoint_id, payload, updated_at)
+                    VALUES (1, %s::jsonb, now())
+                    ON CONFLICT (checkpoint_id) DO UPDATE
+                    SET payload = EXCLUDED.payload, updated_at = now()
+                """, (payload,))
+    except Exception as exc:
+        print("[duration-backtest] Postgres checkpoint warning: " + str(exc)[:180], flush=True)
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _restore_duration_backtest_state():
+    conn = None
+    try:
+        conn = _checkpoint_db()
+        if conn is not None:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT payload FROM {_DURATION_DB_TABLE} WHERE checkpoint_id = 1")
+                row = cur.fetchone()
+                if row:
+                    saved = row[0] if isinstance(row[0], dict) else json.loads(row[0])
+                    if isinstance(saved, dict):
+                        if saved.get("status") in ("running", "starting"):
+                            saved["status"] = "interrupted"
+                            saved["message"] = "Render перезапустился. Сохранённые результаты восстановлены; тест можно продолжить."
+                            saved["finished_at"] = None
+                        return saved
+    except Exception as exc:
+        print("[duration-backtest] Postgres restore warning: " + str(exc)[:180], flush=True)
+    finally:
+        if conn is not None:
+            conn.close()
     try:
         with open(_DURATION_STATE_FILE, "r", encoding="utf-8") as handle:
             saved = json.load(handle)
-        if isinstance(saved, dict) and saved.get("status") in ("completed", "failed", "running", "starting"):
+        if isinstance(saved, dict) and saved.get("status") in ("completed", "failed", "running", "starting", "interrupted"):
             if saved.get("status") in ("running", "starting"):
                 saved["status"] = "interrupted"
-                saved["message"] = "Процесс перезапустился во время бэктеста. Последний сохранённый снимок восстановлен."
-                saved["finished_at"] = datetime.now(timezone.utc).isoformat()
+                saved["message"] = "Процесс перезапустился. Последний локальный снимок восстановлен."
+                saved["finished_at"] = None
             return saved
     except (OSError, ValueError, TypeError):
         pass
@@ -619,22 +675,55 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
                 }
             } for duration in duration_presets
         }
-        _duration_backtest_state.update({
-            "status": "running", "provider": "Deriv public tick history · Synthetic markets",
-            "strategy": "trend_momentum_precision90", "direction_filter": "BUY only + 5m confirmation",
-            "assets_total": len(symbols), "assets_done": 0, "errors": 0,
-            "asset_errors": [], "unsupported_assets": [],
-            "tick_count_per_asset": tick_count, "ticks_received": 0,
-            "selected_symbols": list(selected_symbols or []), "requested_durations": list(duration_presets),
-            "durations": list(stats.values()),
-            "started_at": datetime.now(timezone.utc).isoformat(),
-            "finished_at": None,
-            "message": "Загружаю расширенную историю; тестирую PRECISION 90: 1m score 5/5 + подтверждение 5m BUY."
-        })
+        previous = _duration_backtest_state
+        can_resume = (
+            previous.get("status") in ("interrupted", "running", "starting")
+            and int(previous.get("tick_count_per_asset") or 0) == int(tick_count)
+            and list(previous.get("requested_durations") or []) == list(duration_presets)
+            and list(previous.get("selected_symbols") or []) == list(selected_symbols or [])
+            and int(previous.get("assets_total") or 0) == len(symbols)
+        )
+        if can_resume:
+            saved_rows = previous.get("durations") or []
+            restored_stats = {int(row["seconds"]): dict(row) for row in saved_rows if row.get("seconds") is not None}
+            if all(duration in restored_stats for duration in duration_presets):
+                stats = restored_stats
+                asset_results = list(previous.get("asset_results") or [])
+                completed_symbols = set(previous.get("completed_symbols") or [])
+                if not completed_symbols:
+                    completed_symbols.update(x.get("symbol") for x in asset_results if x.get("symbol"))
+                    completed_symbols.update(previous.get("unsupported_assets") or [])
+                    completed_symbols.update(x.get("symbol") for x in (previous.get("asset_errors") or []) if x.get("symbol"))
+                _duration_backtest_state.update({
+                    "status": "running",
+                    "assets_total": len(symbols),
+                    "assets_done": len(completed_symbols),
+                    "completed_symbols": sorted(completed_symbols),
+                    "message": "Продолжаю тест с последнего сохранённого актива; ранее обработанные результаты сохранены."
+                })
+                print("[duration-backtest] RESUME " + str(len(completed_symbols)) + "/" + str(len(symbols)), flush=True)
+            else:
+                can_resume = False
+        if not can_resume:
+            completed_symbols = set()
+            asset_results = []
+            _duration_backtest_state.update({
+                "status": "running", "provider": "Deriv public tick history · Synthetic markets",
+                "strategy": "trend_momentum_precision90", "direction_filter": "BUY only + 5m confirmation",
+                "assets_total": len(symbols), "assets_done": 0, "errors": 0,
+                "asset_errors": [], "unsupported_assets": [], "completed_symbols": [],
+                "tick_count_per_asset": tick_count, "ticks_received": 0,
+                "selected_symbols": list(selected_symbols or []), "requested_durations": list(duration_presets),
+                "durations": list(stats.values()), "asset_results": [],
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "finished_at": None,
+                "message": "Загружаю расширенную историю; тестирую PRECISION 90: 1m score 5/5 + подтверждение 5m BUY."
+            })
         _save_duration_backtest_state()
-        asset_results = []
         for item in symbols:
             symbol = item.get("symbol") or item.get("underlying_symbol")
+            if symbol and symbol in completed_symbols:
+                continue
             if not symbol:
                 _duration_backtest_state["assets_done"] += 1
                 continue
@@ -763,7 +852,10 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
                     _duration_backtest_state.setdefault("asset_errors", []).append(
                         {"symbol": symbol, "error": detail[:180]}
                     )
-            _duration_backtest_state["assets_done"] += 1
+            if symbol:
+                completed_symbols.add(symbol)
+            _duration_backtest_state["completed_symbols"] = sorted(completed_symbols)
+            _duration_backtest_state["assets_done"] = len(completed_symbols)
             def _wilson_interval(wins, losses, z=1.96):
                 n = wins + losses
                 if not n:
@@ -997,6 +1089,29 @@ def start_duration_backtest(max_assets: int = Query(0), symbols: str = Query("")
         thread = threading.Thread(target=run_mass_duration_backtest, args=(max_assets, 100000, selected_symbols or None, duration or None), daemon=True)
         thread.start()
     return {"ok": True, "message": "Массовый бэктест экспираций запущен.", "status": _duration_backtest_state}
+
+
+@app.post("/api/backtest/durations/resume")
+def resume_duration_backtest():
+    with _duration_backtest_lock:
+        if _duration_backtest_state.get("status") in ("running", "starting"):
+            return JSONResponse(status_code=409, content={"message": "Бэктест уже выполняется."})
+        if _duration_backtest_state.get("status") != "interrupted":
+            return JSONResponse(status_code=409, content={"message": "Нет прерванного теста для продолжения.", "status": _duration_backtest_state})
+        requested = _duration_backtest_state.get("requested_durations") or _DURATION_PRESETS
+        duration_filter = requested[0] if len(requested) == 1 else None
+        thread = threading.Thread(
+            target=run_mass_duration_backtest,
+            kwargs={
+                "max_assets": 0,
+                "tick_count": int(_duration_backtest_state.get("tick_count_per_asset") or 30000),
+                "selected_symbols": _duration_backtest_state.get("selected_symbols") or None,
+                "duration_filter": duration_filter,
+            },
+            daemon=True,
+        )
+        thread.start()
+    return {"ok": True, "message": "Продолжаю бэктест с сохранённого checkpoint.", "status": _duration_backtest_state}
 
 
 @app.get("/api/backtest/durations/status")
@@ -1613,9 +1728,10 @@ def auto_start_duration_backtest_for_target_deploy():
     target_commit = os.getenv("AUTO_START_DURATION_BACKTEST_COMMIT", "").strip()
     deployed_commit = os.getenv("RENDER_GIT_COMMIT", "").strip()
     marker = "/tmp/nebula_duration_backtest_autostarted"
-    if not target_commit or not deployed_commit.startswith(target_commit):
+    resume_pending = _duration_backtest_state.get("status") == "interrupted"
+    if not resume_pending and (not target_commit or not deployed_commit.startswith(target_commit)):
         return
-    if os.path.exists(marker):
+    if os.path.exists(marker) and not resume_pending:
         return
     try:
         with open(marker, "w", encoding="utf-8") as handle:
