@@ -1584,7 +1584,7 @@ def auto_start_duration_backtest_for_target_deploy():
         print("[duration-backtest] Автозапуск полного теста для целевого деплоя.", flush=True)
         threading.Thread(
             target=run_mass_duration_backtest,
-            kwargs={"max_assets": 0, "tick_count": 100000, "selected_symbols": ["CRASH600"]},
+            kwargs={"max_assets": 0, "tick_count": 30000, "selected_symbols": None},
             daemon=True
         ).start()
     except Exception as exc:
