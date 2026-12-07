@@ -768,9 +768,9 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
                     "test_by_direction": {"BUY": {"wins": 0, "losses": 0, "draws": 0}, "SELL": {"wins": 0, "losses": 0, "draws": 0}}}
                     for d in supported_durations if d in stats}
                 for candidate_position, idx in enumerate(candidate_indices):
-                    # Same PRECISION 90 gate as live: 1m score 5/5 and aligned 5m BUY.
+                    # Same two-sided 1m/5m confluence gate as live; no hard-coded bullish bias.
                     signal = _duration_precision_signal_for(candles[:idx + 1])
-                    if not signal or str(signal.get("signal", "")).upper() != "BUY":
+                    if not signal:
                         continue
                     signal_close_time = int(candles[idx]["time"]) + 60
                     entry_idx = bisect.bisect_left(tick_times, signal_close_time)
@@ -778,7 +778,9 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
                         continue
                     entry_time = tick_times[entry_idx]
                     entry_price = tick_prices[entry_idx]
-                    direction = "BUY"
+                    direction = str(signal.get("signal", "")).upper()
+                    if direction not in ("BUY", "SELL"):
+                        continue
                     period = "train" if candidate_position < split_position else "test"
                     for duration in duration_presets:
                         if duration not in supported_durations:
@@ -1463,11 +1465,11 @@ table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:left;p
 </style><main><p><a href="/" style="color:#54d9ef">← NEBULA TRADER</a></p>
 <h1>NEBULA TRADER · AUTO EXECUTION</h1>
 <p class="muted">Автоматическое открытие Rise/Fall на Deriv. Только DEMO-счёт. Реальные счета технически заблокированы в этом модуле.</p>
-<div class="panel warn"><b>Режим безопасности</b><p>CRASH600 · только BUY/CALL · PRECISION 90 · Trend Momentum · 1m + 5m подтверждение · экспирация 120–300 секунд (доступность проверяется Deriv) · ставка задаётся вручную · максимум 5 сделок за сессию · стоп при убытке 3 выбранных ставок. Начальный и текущий баланс берутся с фактического DEMO-счёта Deriv. Это ограничения кода, не обещание доходности.</p></div>
+<div class="panel warn"><b>Режим безопасности</b><p>CRASH600 · BUY/CALL и SELL/PUT по направлению · Trend Momentum · 1m + 5m подтверждение · экспирация 120–300 секунд (доступность проверяется Deriv) · ставка задаётся вручную · максимум 5 сделок за сессию · стоп при убытке 3 выбранных ставок. Начальный и текущий баланс берутся с фактического DEMO-счёта Deriv. Это ограничения кода, не обещание доходности.</p></div>
 <div class="panel"><div class="badge">DEMO ONLY</div><div class="status" id="state">Проверяем настройки…</div><p class="muted" id="message">Загрузка статуса.</p>
 <div class="grid"><div class="stat">Сделок<b id="trades">0/5</b></div><div class="stat">W / L<b id="wl">0 / 0</b></div><div class="stat">P/L сессии<b id="profit">0.00</b></div><div class="stat">Начальный баланс<b id="initialBalance">—</b></div><div class="stat">Текущий баланс<b id="currentBalance">—</b></div><div class="stat">Ставка<b id="shownStake">1.00</b></div></div>
 <p class="muted">Последний сигнал: <b id="signal">—</b><br>Последняя проверка: <span id="scan">—</span><br>Активный контракт: <span id="active">нет</span></p>
-<label for="stake">Ставка за одну сделку (в валюте DEMO-счёта)</label><input id="stake" type="number" min="0.01" step="0.01" value="1.00"><label for="duration">Экспирация контракта</label><select id="duration" style="width:100%;padding:13px;border-radius:9px;border:1px solid #33445d;background:#0b1422;color:#fff;margin-top:8px"><option value="120" selected>2 минуты</option><option value="180">3 минуты</option><option value="240">4 минуты</option><option value="300">5 минут</option></select><p class="muted">Анализ остаётся на 1 минуте. Робот работает только с CRASH600 и открывает только BUY/CALL при совпадении 1m score 5/5 и подтверждения 5m BUY. Доступные для CRASH600 экспирации: 2, 3, 4 или 5 минут (перед входом проверяются на Deriv). Стоп-лимит убытка: 3 выбранные ставки.</p><label for="control">Ключ управления (DERIV_AUTO_TRADER_KEY из Render)</label><input id="control" type="password" autocomplete="off" placeholder="Введи ключ управления">
+<label for="stake">Ставка за одну сделку (в валюте DEMO-счёта)</label><input id="stake" type="number" min="0.01" step="0.01" value="1.00"><label for="duration">Экспирация контракта</label><select id="duration" style="width:100%;padding:13px;border-radius:9px;border:1px solid #33445d;background:#0b1422;color:#fff;margin-top:8px"><option value="120" selected>2 минуты</option><option value="180">3 минуты</option><option value="240">4 минуты</option><option value="300">5 минут</option></select><p class="muted">Анализ остаётся на 1 минуте. Робот работает только с CRASH600 и рассматривает BUY/CALL или SELL/PUT, только когда направление 1m совпадает с 5m (score 5/5 и 4/5+). Доступные для CRASH600 экспирации: 2, 3, 4 или 5 минут (перед входом проверяются на Deriv). Стоп-лимит убытка: 3 выбранные ставки.</p><label for="control">Ключ управления (DERIV_AUTO_TRADER_KEY из Render)</label><input id="control" type="password" autocomplete="off" placeholder="Введи ключ управления">
 <button class="start" id="start">ЗАПУСТИТЬ DEMO-АВТОТОРГОВЛЮ</button><button class="stop" id="stop">ОСТАНОВИТЬ</button>
 <p class="muted" id="config">Проверка конфигурации…</p></div>
 <div class="panel"><h3>Общая статистика · все сессии</h3><div class="grid"><div class="stat">Всего сделок<b id="allTrades">—</b></div><div class="stat">Победы / поражения / ничьи<b id="allWL">—</b></div><div class="stat">Проходимость<b id="allRate">—</b></div><div class="stat">Общий P/L<b id="allProfit">—</b></div><div class="stat">Сессий<b id="allSessions">—</b></div></div><div style="overflow:auto;margin-top:12px"><table><thead><tr><th>Экспирация</th><th>Сделки</th><th>W/L/D</th><th>Проходимость</th><th>P/L</th></tr></thead><tbody id="durationStats"></tbody></table></div><p class="muted" id="historyStatus">Загрузка постоянной статистики…</p></div>
