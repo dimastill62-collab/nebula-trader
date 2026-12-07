@@ -335,6 +335,37 @@ def main_cli():
                         "test_ci_low":row["test_ci_low"],"test_ci_high":row["test_ci_high"]})
     with (out/"strategy-lab-assets.csv").open("w",newline="",encoding="utf-8-sig") as f:
         w=csv.DictWriter(f,fieldnames=list(asset_rows[0]) if asset_rows else ["symbol","variant","seconds"]); w.writeheader(); w.writerows(asset_rows)
+
+    # A compact, direction-aware OOS leaderboard. A high percentage on a tiny
+    # sample is deliberately not treated as a qualified candidate.
+    leaderboard = []
+    for row in asset_rows:
+        for direction in ("buy", "sell"):
+            n = int(row.get(f"test_{direction}_wins", 0) or 0) + int(row.get(f"test_{direction}_losses", 0) or 0)
+            wins = int(row.get(f"test_{direction}_wins", 0) or 0)
+            losses = int(row.get(f"test_{direction}_losses", 0) or 0)
+            accuracy = round(100 * wins / n, 2) if n else None
+            lo, hi = wilson(wins, losses)
+            status = "QUALIFIED_FOR_REVIEW" if n >= 100 and accuracy is not None and accuracy >= 90 else (
+                "INSUFFICIENT_SAMPLE" if n < 100 else "BELOW_90_PERCENT")
+            leaderboard.append({
+                "symbol": row["symbol"], "variant": row["variant"], "seconds": row["seconds"],
+                "direction": direction.upper(), "test_signals": n, "test_wins": wins,
+                "test_losses": losses, "test_accuracy": accuracy, "test_ci_low": lo,
+                "test_ci_high": hi, "qualification": status,
+            })
+    leaderboard.sort(key=lambda x: (
+        x["qualification"] == "QUALIFIED_FOR_REVIEW",
+        x["test_accuracy"] if x["test_accuracy"] is not None else -1,
+        x["test_signals"],
+    ), reverse=True)
+    board_fields = ["symbol", "variant", "seconds", "direction", "test_signals",
+                    "test_wins", "test_losses", "test_accuracy", "test_ci_low",
+                    "test_ci_high", "qualification"]
+    with (out/"strategy-lab-leaderboard.csv").open("w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=board_fields)
+        w.writeheader()
+        w.writerows(leaderboard)
     print("\n=== STRATEGY LAB OOS ===",flush=True)
     print("=== DIRECTION OOS ===", flush=True)
     for row in result["direction_totals"]:
