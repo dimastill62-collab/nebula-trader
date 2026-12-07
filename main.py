@@ -793,8 +793,31 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
                         if test["wins"] + test["losses"] else None,
                     test_ci_lower=test_lower, test_ci_upper=test_upper
                 ))
+            # Per-asset qualification is based only on the chronological out-of-sample tail.
+            # An asset/expiry is eligible for signals only after >=100 resolved OOS trades
+            # and >=90% OOS accuracy. Insufficient samples are explicitly not qualified.
+            min_oos_trades = 100
+            qualification_rows = []
+            for asset_row in asset_results:
+                test_n = int(asset_row.get("test_signals") or 0)
+                test_accuracy = asset_row.get("test_accuracy")
+                eligible = bool(test_n >= min_oos_trades and test_accuracy is not None and test_accuracy >= 90.0)
+                asset_row["qualification"] = "QUALIFIED" if eligible else (
+                    "INSUFFICIENT_SAMPLE" if test_n < min_oos_trades else "BELOW_90_PERCENT"
+                )
+                asset_row["min_oos_trades_required"] = min_oos_trades
+                asset_row["eligible_for_signals"] = eligible
+                qualification_rows.append(asset_row)
+            qualified_pairs = [x for x in qualification_rows if x["eligible_for_signals"]]
+            _duration_backtest_state["qualification"] = {
+                "target_oos_accuracy": 90.0,
+                "minimum_oos_trades": min_oos_trades,
+                "qualified_asset_expiries": len(qualified_pairs),
+                "tested_asset_expiries": len(qualification_rows),
+                "policy": "Only QUALIFIED asset/expiry pairs may be enabled; no result is fabricated."
+            }
             _duration_backtest_state["durations"] = _duration_rows
-            _duration_backtest_state["asset_results"] = asset_results
+            _duration_backtest_state["asset_results"] = qualification_rows
             _save_duration_backtest_state()
             _duration_backtest_state["message"] = (
                 "Обработано активов: " + str(_duration_backtest_state["assets_done"]) +
