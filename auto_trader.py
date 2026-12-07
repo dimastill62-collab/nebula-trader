@@ -374,7 +374,13 @@ class DemoAutoTrader:
                                 "candle_time": candle_time,
                             }
                         print(f"[NEBULA] {SYMBOL} candle={candle_time} signal={direction} score={score}/5 mode={PRECISION_MODE}", flush=True)
-                        if direction == "BUY" and score >= MIN_SCORE and signal.get("higher_timeframe") == "BUY":
+                        eligible_asset_expiry = any(
+                            str(row.get("symbol", "")).upper() == SYMBOL
+                            and int(row.get("seconds", 0)) == chosen_duration
+                            and row.get("eligible_for_signals") is True
+                            for row in (main._duration_backtest_state.get("asset_results") or [])
+                        )
+                        if direction == "BUY" and score >= MIN_SCORE and signal.get("higher_timeframe") == "BUY" and eligible_asset_expiry:
                             supported = {x["seconds"] for x in main.deriv_rise_fall_durations(SYMBOL).get("durations", [])}
                             if chosen_duration not in supported:
                                 raise RuntimeError("CRASH600 сейчас не поддерживает выбранную экспирацию.")
@@ -383,9 +389,10 @@ class DemoAutoTrader:
                             self._execute_demo_trade(signal, candle_time, SYMBOL, "BUY")
                             consecutive_errors = 0
                         else:
-                            reason = ("разрешён только BUY/CALL" if direction != "BUY" else
-                                      ("нет подтверждения 5m BUY" if not signal.get("higher_timeframe") else
-                                       f"score ниже порога {MIN_SCORE}"))
+                            reason = ("актив/экспирация не прошли независимый порог 90% на минимум 100 сделках" if not eligible_asset_expiry else
+                                      ("разрешён только BUY/CALL" if direction != "BUY" else
+                                       ("нет подтверждения 5m BUY" if not signal.get("higher_timeframe") else
+                                        f"score ниже порога {MIN_SCORE}")))
                             with self.lock:
                                 self.state["message"] = f"CRASH600: сигнал {direction} {score} · пропущен ({reason}). Жду следующую закрытую минутную свечу."
                             consecutive_errors = 0
