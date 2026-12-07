@@ -1,0 +1,7 @@
+{
+  "last_candle_time": 1796632980,
+  "symbol": "CRASH200",
+  "variant": "trend_momentum",
+  "duration_seconds": 30,
+  "forward_start_epoch": 1796632800
+}
