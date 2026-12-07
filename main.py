@@ -199,7 +199,7 @@ def deriv_candles(symbol, seconds, count=120):
 
 def deriv_tick_history(symbol, count=15000):
     """Fetch several bounded pages of public ticks, newest to oldest."""
-    target = max(1000, min(30000, int(count)))
+    target = max(1000, min(100000, int(count)))
     # Public Deriv ticks_history currently returns at most about 2,000 ticks
     # per response even when a larger count is requested; page at that size.
     page_size = 2000
@@ -971,7 +971,7 @@ def start_duration_backtest(max_assets: int = Query(0), symbols: str = Query("")
         if _duration_backtest_state.get("status") in ("running", "starting"):
             return JSONResponse(status_code=409, content={"message": "Мультиэкспирационный бэктест уже выполняется.", "status": _duration_backtest_state})
         _duration_backtest_state["status"] = "starting"
-        thread = threading.Thread(target=run_mass_duration_backtest, args=(max_assets, 30000, selected_symbols or None, duration or None), daemon=True)
+        thread = threading.Thread(target=run_mass_duration_backtest, args=(max_assets, 100000, selected_symbols or None, duration or None), daemon=True)
         thread.start()
     return {"ok": True, "message": "Массовый бэктест экспираций запущен.", "status": _duration_backtest_state}
 
@@ -1584,7 +1584,7 @@ def auto_start_duration_backtest_for_target_deploy():
         print("[duration-backtest] Автозапуск полного теста для целевого деплоя.", flush=True)
         threading.Thread(
             target=run_mass_duration_backtest,
-            kwargs={"max_assets": 0, "tick_count": 30000, "selected_symbols": ["CRASH600"]},
+            kwargs={"max_assets": 0, "tick_count": 100000, "selected_symbols": ["CRASH600"]},
             daemon=True
         ).start()
     except Exception as exc:
