@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Forward-only confirmation for the pre-registered CRASH600 BUY candidate.
 
-Candidate fixed before this run: trend_momentum BUY, 120-second expiry.
+Candidate fixed before this run: aligned 1m/5m precision BUY, 120-second expiry.
 Only the latest 300 closed one-minute candles are evaluated. This script does
 not tune thresholds and does not modify the live scanner.
 """
@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ["DATA_PROVIDER"] = "deriv"
 
 import main
-from strategy_lab import signal_for
+from strategy_lab import precision_signal_for
 
 SYMBOL = "CRASH600"
 DURATION_SECONDS = 120
@@ -51,7 +51,7 @@ def main_cli():
         "status": "starting",
         "provider": "Deriv public tick history · Synthetic markets",
         "symbol": SYMBOL,
-        "candidate": "trend_momentum BUY",
+        "candidate": "aligned_1m_5m precision BUY",
         "expiry_seconds": DURATION_SECONDS,
         "candles_window": CANDLES_WINDOW,
         "tick_count_requested": TICK_COUNT,
@@ -102,8 +102,8 @@ def main_cli():
             if entry_time < times[0]:
                 skipped += 1
                 continue
-            sig = signal_for(candles[: idx + 1], "trend_momentum")
-            if not sig or sig.get("signal") != "BUY":
+            sig = precision_signal_for(candles[: idx + 1])
+            if not sig or sig.get("signal") != "BUY" or int(sig.get("score", 0)) < 5:
                 continue
             exit_idx = bisect.bisect_left(times, entry_time + DURATION_SECONDS)
             if exit_idx >= len(times):
