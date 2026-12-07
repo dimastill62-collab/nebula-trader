@@ -170,11 +170,20 @@ def main_cli():
     p = argparse.ArgumentParser()
     p.add_argument("--max-assets", type=int, default=0)
     p.add_argument("--tick-count", type=int, default=15000)
+    p.add_argument("--symbols", type=str, default="", help="Comma-separated market symbols to validate")
     args = p.parse_args()
     if args.max_assets < 0 or not 1000 <= args.tick_count <= 30000:
         p.error("max-assets must be >=0; tick-count must be 1000..30000")
 
     symbols, total = main.get_catalogue()
+    if args.symbols.strip():
+        requested = [x.strip().upper() for x in args.symbols.split(",") if x.strip()]
+        available = {str(x.get("symbol") or x.get("underlying_symbol") or "").upper() for x in symbols}
+        missing = [x for x in requested if x not in available]
+        if missing:
+            p.error("unknown symbols: " + ", ".join(missing))
+        wanted = set(requested)
+        symbols = [x for x in symbols if str(x.get("symbol") or x.get("underlying_symbol") or "").upper() in wanted]
     if args.max_assets:
         symbols = symbols[:args.max_assets]
     summary = {v: {d: {"train": blank_bucket(), "test": blank_bucket(),
