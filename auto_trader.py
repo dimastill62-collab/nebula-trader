@@ -31,7 +31,8 @@ STRATEGY = "trend_momentum"
 STAKE = 1.0
 MAX_TRADES_PER_SESSION = 5
 MAX_SESSION_LOSS = 3.0
-MIN_SCORE = 4
+MIN_SCORE = 5
+PRECISION_MODE = "precision90"
 SCAN_INTERVAL_SECONDS = 5
 MAX_SCAN_SYMBOLS = 15
 
@@ -170,7 +171,7 @@ class DemoAutoTrader:
             "status": "disabled",
             "armed": False,
             "account_mode": "DEMO ONLY",
-            "symbol": "MULTI-SYNTHETIC",
+            "symbol": SYMBOL,
             "strategy": STRATEGY,
             "timeframe": TIMEFRAME,
             "duration_seconds": DURATION_SECONDS,
@@ -276,24 +277,17 @@ class DemoAutoTrader:
         if duration_seconds not in SUPPORTED_DURATIONS:
             raise ValueError("Доступные экспирации: 15, 30, 45, 60, 90, 120, 180, 240 или 300 секунд.")
         import main
-        symbols = _candidate_symbols(main)
-        if not symbols:
-            raise RuntimeError("В каталоге Deriv не найдено поддерживаемых синтетических индексов для Rise/Fall.")
-        supported_symbols = []
-        for candidate in symbols:
-            try:
-                supported = {x["seconds"] for x in main.deriv_rise_fall_durations(candidate).get("durations", [])}
-                if duration_seconds in supported:
-                    supported_symbols.append(candidate)
-            except Exception as duration_error:
-                print("[NEBULA] duration_check_skip=" + candidate + " " + str(duration_error)[:120], flush=True)
-        if not supported_symbols:
-            raise ValueError("Выбранная экспирация не поддерживается ни одним из доступных синтетических индексов.")
+        supported = {
+            x["seconds"]
+            for x in main.deriv_rise_fall_durations(SYMBOL).get("durations", [])
+        }
+        if duration_seconds not in supported:
+            raise ValueError("CRASH600 не поддерживает выбранную экспирацию. Выбери только доступный для CRASH600 срок.")
         initial_balance, balance_currency = self._validate_demo_connection()
         if stake > initial_balance:
             raise ValueError("Ставка больше текущего баланса DEMO-счёта (" + str(round(initial_balance, 2)) + " " + balance_currency + ").")
         session_loss_limit = round(stake * 3, 2)
-        session_id = nebula_store.create_session("MULTI-SYNTHETIC", STRATEGY, TIMEFRAME, stake, balance_currency, initial_balance)
+        session_id = nebula_store.create_session(SYMBOL, STRATEGY + "_" + PRECISION_MODE, TIMEFRAME, stake, balance_currency, initial_balance)
         with self.lock:
             self.stop_event.clear()
             self.state.update({
@@ -319,7 +313,9 @@ class DemoAutoTrader:
                 "started_at": _utc_now(),
                 "finished_at": None,
                 "trades": [],
-                "message": "DEMO-режим включён. Сканирую несколько синтетических индексов и ищу лучший сигнал BUY/SELL.",
+                "symbol": SYMBOL,
+                "strategy": STRATEGY + "_" + PRECISION_MODE,
+                "message": "DEMO включён · CRASH600 only · PRECISION 90 · BUY/CALL only · жду совпадения 1m и 5m.",
             })
             self.thread = threading.Thread(target=self._run, name="nebula-demo-auto-trader", daemon=True)
             self.thread.start()
@@ -346,7 +342,7 @@ class DemoAutoTrader:
             while not self.stop_event.is_set():
                 try:
                     import main
-                    from strategy_lab import signal_for
+                    from strategy_lab import precision_signal_for
                     with self.lock:
                         if self.state["active_contract"]:
                             self.state["message"] = "Открытый DEMO-контракт CRASH600 отслеживается; новые входы запрещены."
@@ -363,7 +359,7 @@ class DemoAutoTrader:
                     candle_time = int(candles[-1]["time"])
                     if candle_time != last_candle_time:
                         last_candle_time = candle_time
-                        signal = signal_for(candles, STRATEGY) or {"signal": "HOLD", "score": 0}
+                        signal = precision_signal_for(candles) or {"signal": "HOLD", "score": 0}
                         direction = str(signal.get("signal", "HOLD")).upper()
                         score = int(signal.get("score", 0))
                         with self.lock:
@@ -372,19 +368,24 @@ class DemoAutoTrader:
                                 "symbol": SYMBOL,
                                 "signal": direction,
                                 "score": score,
+                                "higher_timeframe": signal.get("higher_timeframe", "—"),
+                                "higher_score": signal.get("higher_score", 0),
+                                "filter_mode": PRECISION_MODE,
                                 "candle_time": candle_time,
                             }
-                        print(f"[NEBULA] {SYMBOL} candle={candle_time} signal={direction} score={score}/{MIN_SCORE}", flush=True)
-                        if direction == "BUY" and score >= MIN_SCORE:
+                        print(f"[NEBULA] {SYMBOL} candle={candle_time} signal={direction} score={score}/5 mode={PRECISION_MODE}", flush=True)
+                        if direction == "BUY" and score >= MIN_SCORE and signal.get("higher_timeframe") == "BUY":
                             supported = {x["seconds"] for x in main.deriv_rise_fall_durations(SYMBOL).get("durations", [])}
                             if chosen_duration not in supported:
                                 raise RuntimeError("CRASH600 сейчас не поддерживает выбранную экспирацию.")
                             with self.lock:
-                                self.state["message"] = f"CRASH600 BUY {score}/5 · проверяю DEMO-контракт…"
+                                self.state["message"] = f"CRASH600 BUY {score}/5 + 5m BUY {signal.get('higher_score', 0)}/5 · PRECISION 90 · проверяю DEMO-контракт…"
                             self._execute_demo_trade(signal, candle_time, SYMBOL, "BUY")
                             consecutive_errors = 0
                         else:
-                            reason = "разрешён только BUY/CALL" if direction != "BUY" else f"score ниже порога {MIN_SCORE}"
+                            reason = ("разрешён только BUY/CALL" if direction != "BUY" else
+                                      ("нет подтверждения 5m BUY" if not signal.get("higher_timeframe") else
+                                       f"score ниже порога {MIN_SCORE}"))
                             with self.lock:
                                 self.state["message"] = f"CRASH600: сигнал {direction} {score} · пропущен ({reason}). Жду следующую закрытую минутную свечу."
                             consecutive_errors = 0
@@ -491,8 +492,10 @@ class DemoAutoTrader:
                 "symbol": symbol,
                 "direction": direction,
                 "contract_type": contract_type,
-                "strategy": STRATEGY,
+                "strategy": STRATEGY + "_" + PRECISION_MODE,
                 "score": int(signal.get("score", 0)),
+                "filter_mode": PRECISION_MODE,
+                "higher_timeframe_score": int(signal.get("higher_score", 0)),
                 "duration_seconds": duration_seconds,
                 "stake": float(contract.get("buy_price", ask_price)),
                 "currency": cfg["currency"],
