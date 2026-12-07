@@ -106,6 +106,54 @@ def signal_for(candles, variant):
     raise ValueError("Unknown strategy variant: " + variant)
 
 
+def aggregate_candles(candles, interval_seconds=300):
+    """Aggregate complete, contiguous closed 1m candles into higher-timeframe bars."""
+    groups = {}
+    for candle in candles:
+        ts = int(candle["time"])
+        bucket = (ts // interval_seconds) * interval_seconds
+        groups.setdefault(bucket, []).append(candle)
+    result = []
+    step = 60
+    expected = interval_seconds // step
+    for bucket, rows in sorted(groups.items()):
+        rows = sorted(rows, key=lambda x: int(x["time"]))
+        times = [int(x["time"]) for x in rows]
+        if len(rows) != expected or times != list(range(bucket, bucket + interval_seconds, step)):
+            continue
+        result.append({
+            "time": bucket,
+            "open": float(rows[0]["open"]),
+            "high": max(float(x["high"]) for x in rows),
+            "low": min(float(x["low"]) for x in rows),
+            "close": float(rows[-1]["close"]),
+            "closed": True,
+        })
+    return result
+
+
+def precision_signal_for(candles_1m, candles_5m=None):
+    """Precision90 gate: perfect 1m confluence plus aligned 5m trend signal."""
+    one_minute = signal_for(candles_1m, "trend_momentum")
+    if not one_minute or str(one_minute.get("signal", "")).upper() != "BUY":
+        return None
+    if int(one_minute.get("score", 0)) < 5:
+        return None
+    higher_bars = candles_5m if candles_5m is not None else aggregate_candles(candles_1m)
+    five_minute = signal_for(higher_bars, "trend_momentum")
+    if not five_minute or str(five_minute.get("signal", "")).upper() != "BUY":
+        return None
+    if int(five_minute.get("score", 0)) < 4:
+        return None
+    return {
+        "signal": "BUY",
+        "score": int(one_minute.get("score", 0)),
+        "higher_timeframe": "BUY",
+        "higher_score": int(five_minute.get("score", 0)),
+        "filter_mode": "precision90",
+    }
+
+
 def blank_bucket():
     return {"signals": 0, "wins": 0, "losses": 0, "draws": 0}
 
