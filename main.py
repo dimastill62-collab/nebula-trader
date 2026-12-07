@@ -971,7 +971,7 @@ def start_duration_backtest(max_assets: int = Query(0), symbols: str = Query("")
         if _duration_backtest_state.get("status") in ("running", "starting"):
             return JSONResponse(status_code=409, content={"message": "Мультиэкспирационный бэктест уже выполняется.", "status": _duration_backtest_state})
         _duration_backtest_state["status"] = "starting"
-        thread = threading.Thread(target=run_mass_duration_backtest, args=(max_assets, 15000, selected_symbols or None, duration or None), daemon=True)
+        thread = threading.Thread(target=run_mass_duration_backtest, args=(max_assets, 30000, selected_symbols or None, duration or None), daemon=True)
         thread.start()
     return {"ok": True, "message": "Массовый бэктест экспираций запущен.", "status": _duration_backtest_state}
 
