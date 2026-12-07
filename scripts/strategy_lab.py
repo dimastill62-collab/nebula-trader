@@ -17,9 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["DATA_PROVIDER"] = "deriv"
 import main
 
-DURATIONS = (30, 60, 120)
+DURATIONS = (15, 30, 45, 60, 90, 120, 180, 240, 300)
 VARIANTS = ("baseline_strict", "relaxed_confluence", "trend_momentum",
-            "breakout_confirmed", "pullback_trend")
+            "breakout_confirmed", "pullback_trend", "aligned_1m_5m")
 
 
 def wilson(w, l):
@@ -64,6 +64,9 @@ def signal_for(candles, variant):
 
     if variant == "baseline_strict":
         return main.historical_signal(candles, "1m", 60)
+
+    if variant == "aligned_1m_5m":
+        return precision_signal_for(candles)
 
     if variant == "relaxed_confluence":
         bull = [bull_trend, bull_macd, 50 <= rsi <= 70, adx >= 18, body > 0 and abs(body) >= .05*atr_safe and close > e9 and not two_bearish]
