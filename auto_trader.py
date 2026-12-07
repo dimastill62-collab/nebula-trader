@@ -344,11 +344,13 @@ class DemoAutoTrader:
                     import main
                     from strategy_lab import precision_signal_for
                     with self.lock:
-                        if self.state["active_contract"]:
+                        contract_is_active = bool(self.state["active_contract"])
+                        if contract_is_active:
                             self.state["message"] = "Открытый DEMO-контракт CRASH600 отслеживается; новые входы запрещены."
-                            time.sleep(SCAN_INTERVAL_SECONDS)
-                            continue
                         chosen_duration = int(self.state["duration_seconds"])
+                    if contract_is_active:
+                        time.sleep(SCAN_INTERVAL_SECONDS)
+                        continue
                     data = main.deriv_candles(SYMBOL, 60, count=500)
                     candles = sorted(
                         (c for c in data.get("candles", []) if c.get("closed")),
