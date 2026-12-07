@@ -887,28 +887,52 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
                         if test["wins"] + test["losses"] else None,
                     test_ci_lower=test_lower, test_ci_upper=test_upper
                 ))
-            # Per-asset qualification is based only on the chronological out-of-sample tail.
-            # An asset/expiry is eligible for signals only after >=100 resolved OOS trades
-            # and >=90% OOS accuracy. Insufficient samples are explicitly not qualified.
+            # Qualification is direction-specific and based only on the chronological OOS tail.
+            # A strong BUY result must never authorize SELL (or vice versa).
             min_oos_trades = 100
             qualification_rows = []
             for asset_row in asset_results:
-                test_n = int(asset_row.get("test_signals") or 0)
-                test_accuracy = asset_row.get("test_accuracy")
-                eligible = bool(test_n >= min_oos_trades and test_accuracy is not None and test_accuracy >= 90.0)
-                asset_row["qualification"] = "QUALIFIED" if eligible else (
-                    "INSUFFICIENT_SAMPLE" if test_n < min_oos_trades else "BELOW_90_PERCENT"
+                eligible_directions = []
+                direction_qualification = {}
+                test_by_direction = asset_row.get("test_by_direction") or {}
+                for direction in ("BUY", "SELL"):
+                    side = test_by_direction.get(direction) or {}
+                    side_wins = int(side.get("wins") or 0)
+                    side_losses = int(side.get("losses") or 0)
+                    side_n = side_wins + side_losses
+                    side_accuracy = round(100 * side_wins / side_n, 2) if side_n else None
+                    side_eligible = bool(
+                        side_n >= min_oos_trades and side_accuracy is not None and side_accuracy >= 90.0
+                    )
+                    direction_qualification[direction] = {
+                        "test_signals": side_n,
+                        "test_wins": side_wins,
+                        "test_losses": side_losses,
+                        "test_accuracy": side_accuracy,
+                        "eligible": side_eligible,
+                    }
+                    if side_eligible:
+                        eligible_directions.append(direction)
+                asset_row["eligible_directions"] = eligible_directions
+                asset_row["direction_qualification"] = direction_qualification
+                asset_row["qualification"] = "QUALIFIED" if eligible_directions else (
+                    "INSUFFICIENT_SAMPLE" if max(
+                        (x["test_signals"] for x in direction_qualification.values()), default=0
+                    ) < min_oos_trades else "BELOW_90_PERCENT"
                 )
                 asset_row["min_oos_trades_required"] = min_oos_trades
-                asset_row["eligible_for_signals"] = eligible
+                asset_row["eligible_for_signals"] = bool(eligible_directions)
                 qualification_rows.append(asset_row)
-            qualified_pairs = [x for x in qualification_rows if x["eligible_for_signals"]]
+            qualified_pairs = [
+                {"symbol": x["symbol"], "seconds": x["seconds"], "direction": direction}
+                for x in qualification_rows for direction in x["eligible_directions"]
+            ]
             _duration_backtest_state["qualification"] = {
                 "target_oos_accuracy": 90.0,
                 "minimum_oos_trades": min_oos_trades,
-                "qualified_asset_expiries": len(qualified_pairs),
+                "qualified_asset_expiry_directions": len(qualified_pairs),
                 "tested_asset_expiries": len(qualification_rows),
-                "policy": "Only QUALIFIED asset/expiry pairs may be enabled; no result is fabricated."
+                "policy": "Only direction-specific QUALIFIED asset/expiry pairs may be enabled; no result is fabricated."
             }
             _duration_backtest_state["durations"] = _duration_rows
             _duration_backtest_state["asset_results"] = qualification_rows
@@ -1418,20 +1442,25 @@ def scan(timeframe: str = Query("1m")):
                 try:
                     analyzed = analyze_symbol(symbol, timeframe, seconds)
                     if DATA_PROVIDER == "deriv":
+                        direction = str(analyzed.get("signal", "HOLD")).upper()
                         qualified = [
                             row for row in (_duration_backtest_state.get("asset_results") or [])
                             if str(row.get("symbol", "")).upper() == str(symbol).upper()
-                            and row.get("eligible_for_signals") is True
+                            and int(row.get("seconds", 0) or 0) == int(seconds)
+                            and direction in (row.get("eligible_directions") or [])
                         ]
                         analyzed["qualified_expiries"] = sorted({
-                            int(row["seconds"]) for row in qualified if row.get("seconds") is not None
+                            int(row["seconds"]) for row in (_duration_backtest_state.get("asset_results") or [])
+                            if str(row.get("symbol", "")).upper() == str(symbol).upper()
+                            and direction in (row.get("eligible_directions") or [])
+                            and row.get("seconds") is not None
                         })
-                        if not qualified and analyzed.get("signal") in ("BUY", "SELL"):
+                        if direction in ("BUY", "SELL") and not qualified:
                             analyzed["signal"] = "HOLD"
                             analyzed["score"] = 0
-                            analyzed["reason"] = "Не допущен: независимый тест актива ещё не подтвердил ≥90% на минимум 100 сделках."
+                            analyzed["reason"] = "Не допущен: именно это направление и экспирация не подтвердили ≥90% минимум на 100 OOS-сделках."
                         elif qualified:
-                            analyzed["qualification"] = "OOS ≥90% · минимум 100 сделок"
+                            analyzed["qualification"] = "OOS ≥90% · минимум 100 сделок именно по этому направлению"
                     results.append(analyzed)
                 except Exception as exc:
                     results.append({"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
