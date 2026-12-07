@@ -1,6 +1,6 @@
 # NEBULA TRADER · Demo Auto-Trading Setup
 
-The auto-trader is disabled by default and has a hard-coded DEMO-only connection check. It trades only CRASH600 BUY/CALL using the existing `trend_momentum` signal, a 1-minute candle, 120-second expiry, and a fixed 1-unit stake.
+The auto-trader is disabled by default and has a hard-coded DEMO-only connection check. It trades only CRASH600 BUY/CALL using the `trend_momentum` signal, 1-minute analysis with 5-minute confirmation, and a user-selected 30/60/90/120-second expiry.
 
 ## Required Deriv setup
 
@@ -26,11 +26,13 @@ Save changes and wait for the Render deploy/restart. The service starts disarmed
 ## Hard-coded safeguards
 
 - Only the Deriv authenticated WebSocket URL whose path contains `/ws/demo` is accepted. A real-account URL is rejected.
-- Only CRASH600 BUY/CALL is eligible.
-- Strategy: `trend_momentum`, 1-minute closed candles, minimum score 4/5.
-- Expiry: 120 seconds; stake: 1 USD.
-- Maximum 3 contracts per manually started session.
-- Stop after cumulative session P/L reaches -3 USD.
+- Only CRASH600 BUY/CALL is eligible; SELL/PUT is rejected by the execution layer.
+- Strategy: `trend_momentum`, 1-minute closed candles with 5-minute confirmation; minimum score 5/5 on 1m and 4/5 on 5m.
+- Expiry choices: 30, 60, 90 or 120 seconds; Deriv availability is checked before entry. Default: 120 seconds.
+- Stake is set by the user when starting a session (default 1 unit).
+- Maximum 5 contracts per manually started session.
+- A direction/expiry must also pass the strategy lab's out-of-sample qualification gate (at least 100 resolved OOS trades and at least 90% accuracy).
+- Stop after cumulative session P/L reaches three selected stakes in loss.
 - No overlapping contracts; wait for each contract to close before another entry.
 - If contract status cannot be confirmed after purchase, the engine disarms and blocks further entries.
 - Restart/deploy does not automatically re-arm the trader.
