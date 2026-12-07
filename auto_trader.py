@@ -26,7 +26,7 @@ if str(SCRIPTS) not in sys.path:
 SYMBOL = "CRASH600"
 TIMEFRAME = "1m"
 DURATION_SECONDS = 120
-SUPPORTED_DURATIONS = (15, 30, 45, 60, 90, 120, 180, 240, 300)
+SUPPORTED_DURATIONS = (30, 60, 90, 120)
 STRATEGY = "trend_momentum"
 STAKE = 1.0
 MAX_TRADES_PER_SESSION = 5
@@ -315,7 +315,7 @@ class DemoAutoTrader:
                 "trades": [],
                 "symbol": SYMBOL,
                 "strategy": STRATEGY + "_" + PRECISION_MODE,
-                "message": "DEMO включён · CRASH600 only · BUY/CALL и SELL/PUT · жду совпадения 1m и 5m.",
+                "message": "DEMO включён · CRASH600 only · только BUY/CALL · жду совпадения 1m и 5m.",
             })
             self.thread = threading.Thread(target=self._run, name="nebula-demo-auto-trader", daemon=True)
             self.thread.start()
@@ -379,10 +379,10 @@ class DemoAutoTrader:
                         eligible_asset_expiry = any(
                             str(row.get("symbol", "")).upper() == SYMBOL
                             and int(row.get("seconds", 0)) == chosen_duration
-                            and direction in (row.get("eligible_directions") or [])
+                            and "BUY" in (row.get("eligible_directions") or [])
                             for row in (main._duration_backtest_state.get("asset_results") or [])
                         )
-                        if direction in ("BUY", "SELL") and score >= MIN_SCORE and signal.get("higher_timeframe") == direction and eligible_asset_expiry:
+                        if direction == "BUY" and score >= MIN_SCORE and signal.get("higher_timeframe") == "BUY" and eligible_asset_expiry:
                             supported = {x["seconds"] for x in main.deriv_rise_fall_durations(SYMBOL).get("durations", [])}
                             if chosen_duration not in supported:
                                 raise RuntimeError("CRASH600 сейчас не поддерживает выбранную экспирацию.")
@@ -391,7 +391,7 @@ class DemoAutoTrader:
                             self._execute_demo_trade(signal, candle_time, SYMBOL, direction)
                             consecutive_errors = 0
                         else:
-                            reason = ("направление/экспирация не прошли независимый порог 90% на минимум 100 OOS-сделках" if not eligible_asset_expiry else
+                            reason = ("направление BUY/экспирация не прошли независимый порог 90% на минимум 100 OOS-сделках" if not eligible_asset_expiry else
                                       ("нет совпадения направления 1m/5m" if signal.get("higher_timeframe") != direction else
                                        ("нет подтверждения направления 5m" if not signal.get("higher_timeframe") else
                                         f"score ниже порога {MIN_SCORE}")))
@@ -436,9 +436,9 @@ class DemoAutoTrader:
 
     def _execute_demo_trade(self, signal, candle_time, symbol=SYMBOL, direction="BUY"): 
         direction = str(direction or signal.get("signal", "BUY")).upper()
-        if direction not in ("BUY", "SELL"):
-            raise ValueError("Допустимые направления: BUY/CALL или SELL/PUT.")
-        contract_type = "CALL" if direction == "BUY" else "PUT"
+        if direction != "BUY":
+            raise ValueError("Для этой конфигурации разрешён только BUY/CALL.")
+        contract_type = "CALL"
         with self.lock:
             if not self.state["armed"] or self.stop_event.is_set():
                 return
@@ -519,7 +519,7 @@ class DemoAutoTrader:
                 self.state["trades_this_session"] += 1
                 self.state["last_trade_at"] = trade["opened_at"]
                 self.state["symbol"] = symbol
-                self.state["message"] = "DEMO-контракт открыт на " + symbol + ". Отслеживаю результат до экспирации."
+                self.state["message"] = "DEMO BUY/CALL-контракт открыт на " + symbol + ". Отслеживаю результат до экспирации."
             try:
                 nebula_store.record_open_trade(session_id, trade)
             except Exception as db_error:
