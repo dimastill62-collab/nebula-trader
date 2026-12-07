@@ -377,7 +377,7 @@ class DemoAutoTrader:
                         eligible_asset_expiry = any(
                             str(row.get("symbol", "")).upper() == SYMBOL
                             and int(row.get("seconds", 0)) == chosen_duration
-                            and row.get("eligible_for_signals") is True
+                            and direction in (row.get("eligible_directions") or [])
                             for row in (main._duration_backtest_state.get("asset_results") or [])
                         )
                         if direction in ("BUY", "SELL") and score >= MIN_SCORE and signal.get("higher_timeframe") == direction and eligible_asset_expiry:
@@ -389,7 +389,7 @@ class DemoAutoTrader:
                             self._execute_demo_trade(signal, candle_time, SYMBOL, direction)
                             consecutive_errors = 0
                         else:
-                            reason = ("актив/экспирация не прошли независимый порог 90% на минимум 100 сделках" if not eligible_asset_expiry else
+                            reason = ("направление/экспирация не прошли независимый порог 90% на минимум 100 OOS-сделках" if not eligible_asset_expiry else
                                       ("нет совпадения направления 1m/5m" if signal.get("higher_timeframe") != direction else
                                        ("нет подтверждения направления 5m" if not signal.get("higher_timeframe") else
                                         f"score ниже порога {MIN_SCORE}")))
