@@ -315,7 +315,7 @@ class DemoAutoTrader:
                 "trades": [],
                 "symbol": SYMBOL,
                 "strategy": STRATEGY + "_" + PRECISION_MODE,
-                "message": "DEMO включён · CRASH600 only · PRECISION 90 · BUY/CALL only · жду совпадения 1m и 5m.",
+                "message": "DEMO включён · CRASH600 only · BUY/CALL и SELL/PUT · жду совпадения 1m и 5m.",
             })
             self.thread = threading.Thread(target=self._run, name="nebula-demo-auto-trader", daemon=True)
             self.thread.start()
@@ -355,7 +355,7 @@ class DemoAutoTrader:
                         key=lambda c: int(c["time"]),
                     )
                     if len(candles) < 420:
-                        raise RuntimeError("Для PRECISION 90 нужно минимум 420 закрытых минутных свечей CRASH600.")
+                        raise RuntimeError("Для проверки совпадения 1m/5m нужно минимум 420 закрытых минутных свечей CRASH600.")
                     candle_time = int(candles[-1]["time"])
                     if candle_time != last_candle_time:
                         last_candle_time = candle_time
@@ -391,7 +391,7 @@ class DemoAutoTrader:
                         else:
                             reason = ("актив/экспирация не прошли независимый порог 90% на минимум 100 сделках" if not eligible_asset_expiry else
                                       ("нет совпадения направления 1m/5m" if signal.get("higher_timeframe") != direction else
-                                       ("нет подтверждения 5m BUY" if not signal.get("higher_timeframe") else
+                                       ("нет подтверждения направления 5m" if not signal.get("higher_timeframe") else
                                         f"score ниже порога {MIN_SCORE}")))
                             with self.lock:
                                 self.state["message"] = f"CRASH600: сигнал {direction} {score} · пропущен ({reason}). Жду следующую закрытую минутную свечу."
