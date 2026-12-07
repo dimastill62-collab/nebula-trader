@@ -1299,7 +1299,23 @@ def scan(timeframe: str = Query("1m")):
             symbol = item.get("symbol") or item.get("underlying_symbol")
             if symbol:
                 try:
-                    results.append(analyze_symbol(symbol, timeframe, seconds))
+                    analyzed = analyze_symbol(symbol, timeframe, seconds)
+                    if DATA_PROVIDER == "deriv":
+                        qualified = [
+                            row for row in (_duration_backtest_state.get("asset_results") or [])
+                            if str(row.get("symbol", "")).upper() == str(symbol).upper()
+                            and row.get("eligible_for_signals") is True
+                        ]
+                        analyzed["qualified_expiries"] = sorted({
+                            int(row["seconds"]) for row in qualified if row.get("seconds") is not None
+                        })
+                        if not qualified and analyzed.get("signal") in ("BUY", "SELL"):
+                            analyzed["signal"] = "HOLD"
+                            analyzed["score"] = 0
+                            analyzed["reason"] = "Не допущен: независимый тест актива ещё не подтвердил ≥90% на минимум 100 сделках."
+                        elif qualified:
+                            analyzed["qualification"] = "OOS ≥90% · минимум 100 сделок"
+                    results.append(analyzed)
                 except Exception as exc:
                     results.append({"symbol": symbol, "signal": "HOLD", "score": 0, "rsi": "—", "adx": "—", "atr": "—",
                                     "reason": "Анализ остановлен: " + str(exc)[:160]})
