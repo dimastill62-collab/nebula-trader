@@ -26,6 +26,7 @@ if str(SCRIPTS) not in sys.path:
 SYMBOL = "CRASH600"
 TIMEFRAME = "1m"
 DURATION_SECONDS = 120
+SUPPORTED_DURATIONS = (15, 30, 45, 60, 90, 120, 180, 240, 300)
 STRATEGY = "trend_momentum"
 STAKE = 1.0
 MAX_TRADES_PER_SESSION = 5
@@ -271,9 +272,9 @@ class DemoAutoTrader:
         try:
             duration_seconds = int(duration_seconds)
         except (TypeError, ValueError):
-            raise ValueError("Экспирация должна быть 30, 60, 90 или 120 секунд.")
-        if duration_seconds not in (30, 60, 90, 120):
-            raise ValueError("Доступные экспирации: 30, 60, 90 или 120 секунд.")
+            raise ValueError("Экспирация должна быть одним из доступных интервалов от 15 секунд до 5 минут.")
+        if duration_seconds not in SUPPORTED_DURATIONS:
+            raise ValueError("Доступные экспирации: 15, 30, 45, 60, 90, 120, 180, 240 или 300 секунд.")
         import main
         symbols = _candidate_symbols(main)
         if not symbols:
@@ -318,7 +319,7 @@ class DemoAutoTrader:
                 "started_at": _utc_now(),
                 "finished_at": None,
                 "trades": [],
-                "message": "DEMO-режим включён. Сканирую синтетические индексы Deriv и ищу лучший BUY-сигнал.",
+                "message": "DEMO-режим включён. Сканирую несколько синтетических индексов и ищу лучший сигнал BUY/SELL.",
             })
             self.thread = threading.Thread(target=self._run, name="nebula-demo-auto-trader", daemon=True)
             self.thread.start()
@@ -359,7 +360,7 @@ class DemoAutoTrader:
                         if self.state["active_contract"]:
                             self.state["message"] = "Открытый DEMO-контракт отслеживается; новые входы запрещены."
                             continue
-                        self.state["message"] = "Сканирую " + str(len(symbols)) + " синтетических индексов; выбираю лучший BUY…"
+                        self.state["message"] = "Сканирую " + str(len(symbols)) + " синтетических индексов; выбираю лучший BUY/SELL…"
                     candidates = []
                     checked = 0
                     errors = []
@@ -380,11 +381,11 @@ class DemoAutoTrader:
                             score = int(signal.get("score", 0))
                             checked += 1
                             print(f"[NEBULA] {symbol} candle={candle_time} signal={direction} score={score}/{MIN_SCORE}", flush=True)
-                            if direction == "BUY" and score >= MIN_SCORE:
+                            if direction in ("BUY", "SELL") and score >= MIN_SCORE:
                                 durations = main.deriv_rise_fall_durations(symbol).get("durations", [])
                                 if chosen_duration not in {x["seconds"] for x in durations}:
                                     continue
-                                candidates.append((score, float(signal.get("adx") or 0), symbol, candle_time, signal))
+                                candidates.append((score, float(signal.get("adx") or 0), symbol, candle_time, direction, signal))
                         except Exception as symbol_error:
                             errors.append(symbol + ": " + str(symbol_error)[:100])
                             print("[NEBULA] asset_scan_skip=" + symbol + " " + str(symbol_error)[:180], flush=True)
@@ -393,21 +394,21 @@ class DemoAutoTrader:
                         best_candidate = max(candidates, key=lambda x: (x[0], x[1])) if candidates else None
                         self.state["last_signal"] = {
                             "symbol": best_candidate[2] if best_candidate else "MULTI-SYNTHETIC",
-                            "signal": "BUY" if best_candidate else "HOLD",
+                            "signal": best_candidate[4] if best_candidate else "HOLD",
                             "score": best_candidate[0] if best_candidate else 0,
                             "checked": checked,
                             "candidates": len(candidates),
                         }
                     if best_candidate:
-                        score, adx, symbol, candle_time, signal = best_candidate
+                        score, adx, symbol, candle_time, direction, signal = best_candidate
                         with self.lock:
-                            self.state["message"] = f"Лучший сигнал: {symbol} BUY {score}/5 · открываю одну DEMO-сделку…"
-                        self._execute_demo_trade(signal, candle_time, symbol)
+                            self.state["message"] = f"Лучший сигнал: {symbol} {direction} {score}/5 · открываю одну DEMO-сделку…"
+                        self._execute_demo_trade(signal, candle_time, symbol, direction)
                         consecutive_errors = 0
                     else:
                         detail = (" Ошибок отдельных активов: " + str(len(errors)) + ".") if errors else ""
                         with self.lock:
-                            self.state["message"] = f"Проверено новых свечей: {checked}/{len(symbols)} · подходящих BUY нет. Жду следующий цикл.{detail}"
+                            self.state["message"] = f"Проверено новых свечей: {checked}/{len(symbols)} · подходящих BUY/SELL нет. Жду следующий цикл.{detail}"
                         consecutive_errors = 0
                 except Exception as exc:
                     consecutive_errors += 1
@@ -444,7 +445,11 @@ class DemoAutoTrader:
             except Exception as db_error:
                 print("[NEBULA] history_session_finish_error=" + str(db_error)[:180], flush=True)
 
-    def _execute_demo_trade(self, signal, candle_time, symbol=SYMBOL):
+    def _execute_demo_trade(self, signal, candle_time, symbol=SYMBOL, direction="BUY"): 
+        direction = str(direction or signal.get("signal", "BUY")).upper()
+        if direction not in ("BUY", "SELL"):
+            raise ValueError("Недопустимое направление сделки.")
+        contract_type = "CALL" if direction == "BUY" else "PUT"
         with self.lock:
             if not self.state["armed"] or self.stop_event.is_set():
                 return
@@ -483,7 +488,7 @@ class DemoAutoTrader:
                 "proposal": 1,
                 "amount": stake,
                 "basis": "stake",
-                "contract_type": "CALL",
+                "contract_type": contract_type,
                 "currency": cfg["currency"],
                 "duration": duration_seconds,
                 "duration_unit": "s",
@@ -505,8 +510,8 @@ class DemoAutoTrader:
             trade = {
                 "contract_id": contract_id,
                 "symbol": symbol,
-                "direction": "BUY",
-                "contract_type": "CALL",
+                "direction": direction,
+                "contract_type": contract_type,
                 "strategy": STRATEGY,
                 "score": int(signal.get("score", 0)),
                 "duration_seconds": duration_seconds,
