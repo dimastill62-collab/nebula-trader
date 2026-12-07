@@ -16,7 +16,7 @@ on:
         required: false
         default: "30000"
       symbols:
-        description: "Comma-separated markets; blank uses focused candidate set"
+        description: "Comma-separated markets; blank tests all available Synthetic markets"
         required: false
         default: ""
 permissions:
