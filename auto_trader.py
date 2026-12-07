@@ -349,13 +349,13 @@ class DemoAutoTrader:
                             time.sleep(SCAN_INTERVAL_SECONDS)
                             continue
                         chosen_duration = int(self.state["duration_seconds"])
-                    data = main.deriv_candles(SYMBOL, 60, count=300)
+                    data = main.deriv_candles(SYMBOL, 60, count=500)
                     candles = sorted(
                         (c for c in data.get("candles", []) if c.get("closed")),
                         key=lambda c: int(c["time"]),
                     )
-                    if len(candles) < 70:
-                        raise RuntimeError("Недостаточно закрытых свечей CRASH600 для стратегии.")
+                    if len(candles) < 420:
+                        raise RuntimeError("Для PRECISION 90 нужно минимум 420 закрытых минутных свечей CRASH600.")
                     candle_time = int(candles[-1]["time"])
                     if candle_time != last_candle_time:
                         last_candle_time = candle_time
