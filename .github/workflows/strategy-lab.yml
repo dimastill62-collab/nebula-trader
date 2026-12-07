@@ -18,7 +18,7 @@ on:
       symbols:
         description: "Comma-separated markets; blank uses focused candidate set"
         required: false
-        default: "CRASH200,CRASH150N,BOOM200,BOOM99,CRASH600"
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -39,7 +39,7 @@ jobs:
           SYMBOLS="${{ github.event.inputs.symbols }}"
           MAX_ASSETS="${MAX_ASSETS:-0}"
           TICK_COUNT="${TICK_COUNT:-30000}"
-          SYMBOLS="${SYMBOLS:-CRASH200,CRASH150N,BOOM200,BOOM99,CRASH600}"
+          SYMBOLS="${SYMBOLS-}"
           python scripts/strategy_lab.py --max-assets "$MAX_ASSETS" --tick-count "$TICK_COUNT" --symbols "$SYMBOLS"
       - name: Upload research results
         if: always()
