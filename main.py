@@ -1531,6 +1531,35 @@ def crash600_forward_test_status():
     return {"ok": True, "status": "running" if running else ("completed" if result else "idle"),
             "exit_code": exit_code, "result": result, "log_tail": log_tail}
 
+@app.get("/forward-test", response_class=HTMLResponse)
+def forward_test_page():
+    return HTMLResponse(r"""<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NEBULA · Forward validation</title><style>
+:root{color-scheme:dark}body{margin:0;padding:20px;background:#080d18;color:#edf4ff;font:15px system-ui}
+main{max-width:780px;margin:auto}.panel{background:#111a2a;border:1px solid #293951;border-radius:15px;padding:18px;margin:14px 0}
+a{color:#54d9ef}h1{font-size:26px}.muted{color:#91a1b8;line-height:1.55}
+input{width:100%;box-sizing:border-box;padding:13px;border-radius:9px;border:1px solid #33445d;background:#0b1422;color:#fff;margin-top:8px}
+button{border:0;border-radius:10px;padding:13px 18px;font-weight:800;cursor:pointer;margin:10px 8px 0 0;background:#54d9ef;color:#06101b}
+button:disabled{opacity:.5;cursor:not-allowed}.status{font-size:20px;font-weight:800;margin:10px 0;color:#54d9ef}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0b1422;border-radius:10px;padding:12px;font-size:12px;color:#c7d5e8}
+.warn{border-color:#76572c;color:#ffd28a;background:#211b12}
+</style></head><body><main>
+<p><a href="/auto-trader">← К автотрейдеру</a></p><h1>CRASH600 · Forward validation</h1>
+<p class="muted">Историческая проверка заранее зафиксированной стратегии: BUY, подтверждение 1m + 5m, экспирация 120 секунд. Никаких сделок на счёте не открывается.</p>
+<div class="panel warn"><b>Важно</b><p>Первый прогон может пересекаться с ранее использованными данными и сам по себе не доказывает устойчивую доходность. Для серьёзной оценки нужны последующие независимые окна и достаточная выборка.</p></div>
+<div class="panel"><label for="key">Ключ управления (вводится только в этом браузере)</label><input id="key" type="password" autocomplete="off" placeholder="Вставь DERIV_AUTO_TRADER_KEY из Render">
+<button id="start">ЗАПУСТИТЬ ИСТОРИЧЕСКУЮ ПРОВЕРКУ</button><button id="refresh">ОБНОВИТЬ СТАТУС</button>
+<p class="muted" id="message">Ожидание запуска.</p><div class="status" id="state">IDLE</div></div>
+<div class="panel"><b>Результат проверки</b><pre id="result">Пока нет результата.</pre></div>
+<div class="panel"><b>Последний журнал</b><pre id="log">Журнал появится после запуска.</pre></div>
+<p class="muted">Ключ не сохраняется в localStorage/cookies и очищается после запроса запуска. Не отправляй его в чат и не публикуй.</p>
+</main><script>
+const $=id=>document.getElementById(id);
+async function refresh(){try{const r=await fetch('/api/forward-test/crash600/status',{cache:'no-store'});const d=await r.json();if(!r.ok)throw Error(d.message||'Ошибка статуса');$('state').textContent=(d.status||'unknown').toUpperCase();$('message').textContent=d.status==='running'?'Проверка выполняется. Можно обновлять статус.':d.status==='completed'?'Проверка завершена. Изучи метрики и размер выборки.':d.status==='idle'?'Проверка ещё не запускалась.':'Проверка завершилась без итогового файла.';$('start').disabled=d.status==='running';$('result').textContent=d.result?JSON.stringify(d.result,null,2):'Пока нет итогового результата.';$('log').textContent=d.log_tail||'Журнал пока пуст.'}catch(e){$('message').textContent=e.message}}
+$('start').onclick=async()=>{const key=$('key').value.trim();if(!key){$('message').textContent='Введи ключ управления из Render.';return}const b=$('start');b.disabled=true;$('message').textContent='Отправляю запрос…';try{const r=await fetch('/api/forward-test/crash600/start',{method:'POST',headers:{'X-Auto-Trader-Key':key}});const d=await r.json();if(!r.ok)throw Error(d.message||'Не удалось запустить');$('message').textContent=d.message||'Запуск принят.'}catch(e){$('message').textContent=e.message}finally{$('key').value='';await refresh()}};
+$('refresh').onclick=refresh;refresh();setInterval(refresh,5000);
+</script></body></html>""")
+
 @app.get("/auto-trader", response_class=HTMLResponse)
 def auto_trader_page():
     return HTMLResponse(r"""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
