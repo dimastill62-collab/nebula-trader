@@ -616,6 +616,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=
         }
         _duration_backtest_state.update({
             "status": "running", "provider": "Deriv public tick history · Synthetic markets",
+            "strategy": "trend_momentum", "direction_filter": "BUY only",
             "assets_total": len(symbols), "assets_done": 0, "errors": 0,
             "asset_errors": [], "unsupported_assets": [],
             "tick_count_per_asset": tick_count, "ticks_received": 0,
@@ -623,7 +624,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=
             "durations": list(stats.values()),
             "started_at": datetime.now(timezone.utc).isoformat(),
             "finished_at": None,
-            "message": "Загружаю минутные свечи и тики для проверки девяти экспираций."
+            "message": "Загружаю свечи и тики; тестирую live Trend Momentum BUY-only на совпадающем временном окне."
         })
         _save_duration_backtest_state()
         asset_results = []
@@ -650,31 +651,42 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=
                 tick_prices = [x[1] for x in ticks]
                 if len(candles) < 120:
                     raise RuntimeError("Недостаточно закрытых минутных свечей Deriv: " + str(len(candles)))
-                # Chronological 70/30 split; the later 30% is untouched
-                # out-of-sample reporting, not used to tune signal conditions.
-                split_index = max(70, int(len(candles) * 0.70))
+                # Align the chronological split to candles that are actually
+                # covered by the downloaded tick window. Candle history can be
+                # much longer than 15,000 recent ticks; splitting all candles
+                # first silently discarded nearly the entire training period.
+                applicable_durations = [d for d in duration_presets if d in supported_durations]
+                max_applicable_duration = max(applicable_durations, default=0)
+                candidate_indices = [
+                    idx for idx in range(69, len(candles))
+                    if tick_times[0] <= int(candles[idx]["time"]) + 60
+                    and int(candles[idx]["time"]) + 60 + max_applicable_duration <= tick_times[-1]
+                ]
+                if len(candidate_indices) >= 2:
+                    split_position = min(len(candidate_indices) - 1, max(1, int(len(candidate_indices) * 0.70)))
+                else:
+                    split_position = 0
+                from strategy_lab import signal_for as _duration_signal_for
                 per_asset_streak = {duration: 0 for duration in duration_presets}
                 asset_stats = {d: {"wins": 0, "losses": 0, "draws": 0,
                     "by_direction": {"BUY": {"wins": 0, "losses": 0, "draws": 0}, "SELL": {"wins": 0, "losses": 0, "draws": 0}},
                     "by_period": {"train": {"wins": 0, "losses": 0, "draws": 0}, "test": {"wins": 0, "losses": 0, "draws": 0}},
                     "test_by_direction": {"BUY": {"wins": 0, "losses": 0, "draws": 0}, "SELL": {"wins": 0, "losses": 0, "draws": 0}}}
                     for d in supported_durations if d in stats}
-                for idx in range(69, len(candles)):
-                    signal = historical_signal(candles[:idx + 1], "1m", 60)
-                    if not signal:
+                for candidate_position, idx in enumerate(candidate_indices):
+                    # Backtest the exact live Trend Momentum strategy. The live
+                    # module is BUY/CALL-only, so SELL signals are not counted.
+                    signal = _duration_signal_for(candles[:idx + 1], "trend_momentum")
+                    if not signal or str(signal.get("signal", "")).upper() != "BUY":
                         continue
                     signal_close_time = int(candles[idx]["time"]) + 60
-                    # Never pair an old candle with the first tick in a newer,
-                    # truncated tick-history window.
-                    if signal_close_time < tick_times[0]:
-                        continue
                     entry_idx = bisect.bisect_left(tick_times, signal_close_time)
                     if entry_idx >= len(tick_times):
                         continue
                     entry_time = tick_times[entry_idx]
                     entry_price = tick_prices[entry_idx]
-                    direction = signal["signal"]
-                    period = "train" if idx < split_index else "test"
+                    direction = "BUY"
+                    period = "train" if candidate_position < split_position else "test"
                     for duration in duration_presets:
                         if duration not in supported_durations:
                             continue
