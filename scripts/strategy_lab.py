@@ -133,24 +133,29 @@ def aggregate_candles(candles, interval_seconds=300):
 
 
 def precision_signal_for(candles_1m, candles_5m=None):
-    """Precision90 gate: perfect 1m confluence plus aligned 5m trend signal."""
+    """Confluence gate: 1m momentum and 5m trend must agree in either direction.
+
+    This is a signal-quality filter, not a 90% accuracy claim. Both CALL/BUY
+    and PUT/SELL are evaluated so the backtest does not bake in a bullish bias.
+    """
     one_minute = signal_for(candles_1m, "trend_momentum")
-    if not one_minute or str(one_minute.get("signal", "")).upper() != "BUY":
+    if not one_minute:
         return None
-    if int(one_minute.get("score", 0)) < 5:
+    direction = str(one_minute.get("signal", "")).upper()
+    if direction not in ("BUY", "SELL") or int(one_minute.get("score", 0)) < 5:
         return None
     higher_bars = candles_5m if candles_5m is not None else aggregate_candles(candles_1m)
     five_minute = signal_for(higher_bars, "trend_momentum")
-    if not five_minute or str(five_minute.get("signal", "")).upper() != "BUY":
+    if not five_minute or str(five_minute.get("signal", "")).upper() != direction:
         return None
     if int(five_minute.get("score", 0)) < 4:
         return None
     return {
-        "signal": "BUY",
+        "signal": direction,
         "score": int(one_minute.get("score", 0)),
-        "higher_timeframe": "BUY",
+        "higher_timeframe": direction,
         "higher_score": int(five_minute.get("score", 0)),
-        "filter_mode": "precision90",
+        "filter_mode": "aligned_1m_5m",
     }
 
 
