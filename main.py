@@ -260,7 +260,7 @@ def timeframe_seconds(value):
 
 
 # Rise/Fall trade durations requested: 15 seconds through 5 minutes.
-_DURATION_PRESETS = [15, 30, 45, 60, 90, 120, 180, 240, 300]
+_DURATION_PRESETS = [30, 60, 120]
 _duration_cache = {}
 
 
@@ -710,7 +710,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
             asset_results = []
             _duration_backtest_state.update({
                 "status": "running", "provider": "Deriv public tick history · Synthetic markets",
-                "strategy": "trend_momentum_aligned_1m_5m", "direction_filter": "BUY + SELL with aligned 1m/5m confirmation",
+                "strategy": "trend_momentum_aligned_1m_5m", "direction_filter": "BUY only with aligned 1m/5m confirmation",
                 "assets_total": len(symbols), "assets_done": 0, "errors": 0,
                 "asset_errors": [], "unsupported_assets": [], "completed_symbols": [],
                 "tick_count_per_asset": tick_count, "ticks_received": 0,
@@ -718,7 +718,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
                 "durations": list(stats.values()), "asset_results": [],
                 "started_at": datetime.now(timezone.utc).isoformat(),
                 "finished_at": None,
-                "message": "Загружаю историю; тестирую двустороннюю стратегию: BUY/SELL при совпадении направлений 1m и 5m."
+                "message": "Загружаю историю всех доступных Synthetic markets; тестирую только BUY при совпадении направлений 1m и 5m."
             })
         _save_duration_backtest_state()
         for item in symbols:
@@ -780,7 +780,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
                     entry_time = tick_times[entry_idx]
                     entry_price = tick_prices[entry_idx]
                     direction = str(signal.get("signal", "")).upper()
-                    if direction not in ("BUY", "SELL"):
+                    if direction != "BUY":
                         continue
                     period = "train" if candidate_position < split_position else "test"
                     for duration in duration_presets:
@@ -896,7 +896,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
                 eligible_directions = []
                 direction_qualification = {}
                 test_by_direction = asset_row.get("test_by_direction") or {}
-                for direction in ("BUY", "SELL"):
+                for direction in ("BUY",):
                     side = test_by_direction.get(direction) or {}
                     side_wins = int(side.get("wins") or 0)
                     side_losses = int(side.get("losses") or 0)
@@ -1081,7 +1081,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:left;p
 </style><main><h1>NEBULA TRADER · RISE/FALL MASS BACKTEST</h1>
 <p class="muted">Один и тот же сигнал на закрытии минутной свечи оценивается по тикам через 15, 30, 45, 60, 90, 120, 180, 240 и 300 секунд. Для каждого актива учитываются только сроки в его границах Rise/Fall по contracts_for. Это Deriv Synthetic, не BinoDex OTC.</p>
 <div class="panel"><div id="state">Готов к запуску</div><progress id="progress" max="100" value="0"></progress><p class="muted" id="detail">Тест использует до 15 000 последних тиков на актив (страницы по 2 000).</p><button id="start">ЗАПУСТИТЬ МАССОВЫЙ БЭКТЕСТ</button></div>
-<div class="grid"><div class="stat">Активы<b id="assets">0/0</b></div><div class="stat">Без экспирации<b id="unsupported">0</b></div><div class="stat">Ошибки<b id="errors">0</b></div><div class="stat">Источник<b>Deriv ticks</b></div><div class="stat">Сроки<b>9</b></div></div>
+<div class="grid"><div class="stat">Активы<b id="assets">0/0</b></div><div class="stat">Без экспирации<b id="unsupported">0</b></div><div class="stat">Ошибки<b id="errors">0</b></div><div class="stat">Источник<b>Deriv ticks</b></div><div class="stat">Сроки<b>3</b></div></div>
 <div class="panel"><h3>Результаты по экспирации</h3><div style="overflow:auto"><table><thead><tr><th>Экспирация</th><th>Поддерживают активы</th><th>Сигналы</th><th>W</th><th>L</th><th>D</th><th>Точность</th><th>95% CI</th><th>OOS W/L</th><th>OOS accuracy</th><th>BUY W/L</th><th>SELL W/L</th><th>Макс. серия L</th></tr></thead><tbody id="rows"></tbody></table></div></div>
 <div class="panel"><h3>Диагностика ошибок</h3><pre id="errlist" style="white-space:pre-wrap;overflow-wrap:anywhere;color:#ffb6b6">Ожидание диагностики…</pre></div>
 <p class="muted">Вход — первый доступный тик после закрытия сигнальной минутной свечи; выход — первый тик на/после срока экспирации. Ничьи не входят в точность. Для каждого инструмента отдельно показана хронологическая проверка: первые 70% истории — train, последние 30% — нетронутый out-of-sample test. Если в тестовом окне мало сигналов, выводы ненадёжны. Результат не является прогнозом доходности.</p></main>
