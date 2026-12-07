@@ -38,6 +38,9 @@ def load_state():
 
 def main_cli():
     OUT.mkdir(exist_ok=True)
+    if not CSV_PATH.exists():
+        with CSV_PATH.open("w", newline="", encoding="utf-8") as f:
+            csv.DictWriter(f, fieldnames=FIELDS).writeheader()
     state = load_state()
     candles_data = main.deriv_candles(SYMBOL, 60, count=1000)
     candles = sorted(
