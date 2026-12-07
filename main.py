@@ -13,6 +13,7 @@ from html import escape
 import bisect
 import threading
 import sys
+import subprocess
 import websocket
 
 SCRIPTS_DIR = os.path.join(os.path.dirname(__file__), "scripts")
@@ -1475,6 +1476,60 @@ def scan(timeframe: str = Query("1m")):
 
 
 
+
+
+# Authenticated, one-at-a-time forward validation runner (historical data only).
+_FORWARD_TEST_LOCK = threading.Lock()
+_FORWARD_TEST_PROCESS = None
+_FORWARD_TEST_LOG = "/tmp/nebula_crash600_forward_test.log"
+_FORWARD_TEST_RESULT = os.path.join(os.path.dirname(__file__), "backtest-results", "candidate-forward-crash600.json")
+
+def _forward_test_authorized(request: Request):
+    expected = os.getenv("DERIV_AUTO_TRADER_KEY", "").strip()
+    supplied = request.headers.get("X-Auto-Trader-Key", "").strip()
+    return bool(expected and supplied and hmac.compare_digest(expected, supplied))
+
+@app.post("/api/forward-test/crash600/start")
+def start_crash600_forward_test(request: Request):
+    global _FORWARD_TEST_PROCESS
+    if not _forward_test_authorized(request):
+        return JSONResponse(status_code=403, content={"ok": False, "message": "Неверный ключ управления."})
+    with _FORWARD_TEST_LOCK:
+        if _FORWARD_TEST_PROCESS is not None and _FORWARD_TEST_PROCESS.poll() is None:
+            return {"ok": True, "status": "running", "message": "Проверка CRASH600 уже выполняется."}
+        try:
+            os.makedirs(os.path.dirname(_FORWARD_TEST_RESULT), exist_ok=True)
+            with open(_FORWARD_TEST_LOG, "w", encoding="utf-8") as log:
+                _FORWARD_TEST_PROCESS = subprocess.Popen(
+                    [sys.executable, os.path.join(SCRIPTS_DIR, "candidate_forward_test.py")],
+                    cwd=os.path.dirname(__file__), stdout=log, stderr=subprocess.STDOUT,
+                    env={**os.environ, "DATA_PROVIDER": "deriv"},
+                )
+            return {"ok": True, "status": "running", "pid": _FORWARD_TEST_PROCESS.pid,
+                    "message": "Запущена историческая forward-проверка CRASH600; сделки не открываются."}
+        except Exception as exc:
+            return JSONResponse(status_code=500, content={"ok": False, "message": str(exc)[:240]})
+
+@app.get("/api/forward-test/crash600/status")
+def crash600_forward_test_status():
+    with _FORWARD_TEST_LOCK:
+        process = _FORWARD_TEST_PROCESS
+        running = process is not None and process.poll() is None
+        exit_code = None if process is None or running else process.returncode
+    result = None
+    try:
+        with open(_FORWARD_TEST_RESULT, "r", encoding="utf-8") as handle:
+            result = json.load(handle)
+    except Exception:
+        pass
+    log_tail = ""
+    try:
+        with open(_FORWARD_TEST_LOG, "r", encoding="utf-8") as handle:
+            log_tail = handle.read()[-3000:]
+    except Exception:
+        pass
+    return {"ok": True, "status": "running" if running else ("completed" if result else "idle"),
+            "exit_code": exit_code, "result": result, "log_tail": log_tail}
 
 @app.get("/auto-trader", response_class=HTMLResponse)
 def auto_trader_page():
