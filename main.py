@@ -592,7 +592,7 @@ if _restored_duration_state:
     _duration_backtest_state.update(_restored_duration_state)
 
 
-def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=None, duration_filter=None):
+def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=None, duration_filter=None):
     global _duration_backtest_state
     try:
         if DATA_PROVIDER != "deriv":
@@ -621,7 +621,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=
         }
         _duration_backtest_state.update({
             "status": "running", "provider": "Deriv public tick history · Synthetic markets",
-            "strategy": "trend_momentum", "direction_filter": "BUY only",
+            "strategy": "trend_momentum_precision90", "direction_filter": "BUY only + 5m confirmation",
             "assets_total": len(symbols), "assets_done": 0, "errors": 0,
             "asset_errors": [], "unsupported_assets": [],
             "tick_count_per_asset": tick_count, "ticks_received": 0,
@@ -629,7 +629,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=
             "durations": list(stats.values()),
             "started_at": datetime.now(timezone.utc).isoformat(),
             "finished_at": None,
-            "message": "Загружаю свечи и тики; тестирую live Trend Momentum BUY-only на совпадающем временном окне."
+            "message": "Загружаю расширенную историю; тестирую PRECISION 90: 1m score 5/5 + подтверждение 5m BUY."
         })
         _save_duration_backtest_state()
         asset_results = []
@@ -654,8 +654,8 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=
                 ticks = deriv_tick_history(symbol, tick_count)
                 tick_times = [x[0] for x in ticks]
                 tick_prices = [x[1] for x in ticks]
-                if len(candles) < 120:
-                    raise RuntimeError("Недостаточно закрытых минутных свечей Deriv: " + str(len(candles)))
+                if len(candles) < 420:
+                    raise RuntimeError("Для PRECISION 90 нужно минимум 420 закрытых минутных свечей; получено: " + str(len(candles)))
                 # Align the chronological split to candles that are actually
                 # covered by the downloaded tick window. Candle history can be
                 # much longer than 15,000 recent ticks; splitting all candles
@@ -663,7 +663,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=
                 applicable_durations = [d for d in duration_presets if d in supported_durations]
                 max_applicable_duration = max(applicable_durations, default=0)
                 candidate_indices = [
-                    idx for idx in range(69, len(candles))
+                    idx for idx in range(349, len(candles))
                     if tick_times[0] <= int(candles[idx]["time"]) + 60
                     and int(candles[idx]["time"]) + 60 + max_applicable_duration <= tick_times[-1]
                 ]
@@ -671,7 +671,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=
                     split_position = min(len(candidate_indices) - 1, max(1, int(len(candidate_indices) * 0.70)))
                 else:
                     split_position = 0
-                from strategy_lab import signal_for as _duration_signal_for
+                from strategy_lab import precision_signal_for as _duration_precision_signal_for
                 per_asset_streak = {duration: 0 for duration in duration_presets}
                 asset_stats = {d: {"wins": 0, "losses": 0, "draws": 0,
                     "by_direction": {"BUY": {"wins": 0, "losses": 0, "draws": 0}, "SELL": {"wins": 0, "losses": 0, "draws": 0}},
@@ -679,9 +679,8 @@ def run_mass_duration_backtest(max_assets=0, tick_count=15000, selected_symbols=
                     "test_by_direction": {"BUY": {"wins": 0, "losses": 0, "draws": 0}, "SELL": {"wins": 0, "losses": 0, "draws": 0}}}
                     for d in supported_durations if d in stats}
                 for candidate_position, idx in enumerate(candidate_indices):
-                    # Backtest the exact live Trend Momentum strategy. The live
-                    # module is BUY/CALL-only, so SELL signals are not counted.
-                    signal = _duration_signal_for(candles[:idx + 1], "trend_momentum")
+                    # Same PRECISION 90 gate as live: 1m score 5/5 and aligned 5m BUY.
+                    signal = _duration_precision_signal_for(candles[:idx + 1])
                     if not signal or str(signal.get("signal", "")).upper() != "BUY":
                         continue
                     signal_close_time = int(candles[idx]["time"]) + 60
@@ -1310,11 +1309,11 @@ table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:left;p
 </style><main><p><a href="/" style="color:#54d9ef">← NEBULA TRADER</a></p>
 <h1>NEBULA TRADER · AUTO EXECUTION</h1>
 <p class="muted">Автоматическое открытие Rise/Fall на Deriv. Только DEMO-счёт. Реальные счета технически заблокированы в этом модуле.</p>
-<div class="panel warn"><b>Режим безопасности</b><p>CRASH600 · только BUY/CALL · Trend Momentum · 1m анализ · выбираемая экспирация 30–120 секунд · ставка задаётся вручную · максимум 10 сделок за сессию · стоп при убытке 3 выбранных ставок. Начальный и текущий баланс берутся с фактического DEMO-счёта Deriv. Это ограничения кода, не обещание доходности.</p></div>
+<div class="panel warn"><b>Режим безопасности</b><p>CRASH600 · только BUY/CALL · PRECISION 90 · Trend Momentum · 1m + 5m подтверждение · выбираемая экспирация 30–120 секунд · ставка задаётся вручную · максимум 5 сделок за сессию · стоп при убытке 3 выбранных ставок. Начальный и текущий баланс берутся с фактического DEMO-счёта Deriv. Это ограничения кода, не обещание доходности.</p></div>
 <div class="panel"><div class="badge">DEMO ONLY</div><div class="status" id="state">Проверяем настройки…</div><p class="muted" id="message">Загрузка статуса.</p>
 <div class="grid"><div class="stat">Сделок<b id="trades">0/10</b></div><div class="stat">W / L<b id="wl">0 / 0</b></div><div class="stat">P/L сессии<b id="profit">0.00</b></div><div class="stat">Начальный баланс<b id="initialBalance">—</b></div><div class="stat">Текущий баланс<b id="currentBalance">—</b></div><div class="stat">Ставка<b id="shownStake">1.00</b></div></div>
 <p class="muted">Последний сигнал: <b id="signal">—</b><br>Последняя проверка: <span id="scan">—</span><br>Активный контракт: <span id="active">нет</span></p>
-<label for="stake">Ставка за одну сделку (в валюте DEMO-счёта)</label><input id="stake" type="number" min="0.01" step="0.01" value="1.00"><label for="duration">Экспирация контракта</label><select id="duration" style="width:100%;padding:13px;border-radius:9px;border:1px solid #33445d;background:#0b1422;color:#fff;margin-top:8px"><option value="15">15 секунд</option><option value="30">30 секунд</option><option value="45">45 секунд</option><option value="60">1 минута</option><option value="90">1 минута 30 секунд</option><option value="120" selected>2 минуты</option><option value="180">3 минуты</option><option value="240">4 минуты</option><option value="300">5 минут</option></select><p class="muted">Анализ остаётся на 1 минуте. Робот автоматически выбирает лучший BUY/SELL среди доступных синтетических индексов (до 15 за цикл). Экспирация 15 секунд — 5 минут проверяется по фактической доступности Deriv. Стоп-лимит убытка: 3 выбранные ставки.</p><label for="control">Ключ управления (DERIV_AUTO_TRADER_KEY из Render)</label><input id="control" type="password" autocomplete="off" placeholder="Введи ключ управления">
+<label for="stake">Ставка за одну сделку (в валюте DEMO-счёта)</label><input id="stake" type="number" min="0.01" step="0.01" value="1.00"><label for="duration">Экспирация контракта</label><select id="duration" style="width:100%;padding:13px;border-radius:9px;border:1px solid #33445d;background:#0b1422;color:#fff;margin-top:8px"><option value="15">15 секунд</option><option value="30">30 секунд</option><option value="45">45 секунд</option><option value="60">1 минута</option><option value="90">1 минута 30 секунд</option><option value="120" selected>2 минуты</option><option value="180">3 минуты</option><option value="240">4 минуты</option><option value="300">5 минут</option></select><p class="muted">Анализ остаётся на 1 минуте. Робот работает только с CRASH600 и открывает только BUY/CALL при совпадении 1m score 5/5 и подтверждения 5m BUY. Экспирация 15 секунд — 5 минут проверяется по фактической доступности Deriv. Стоп-лимит убытка: 3 выбранные ставки.</p><label for="control">Ключ управления (DERIV_AUTO_TRADER_KEY из Render)</label><input id="control" type="password" autocomplete="off" placeholder="Введи ключ управления">
 <button class="start" id="start">ЗАПУСТИТЬ DEMO-АВТОТОРГОВЛЮ</button><button class="stop" id="stop">ОСТАНОВИТЬ</button>
 <p class="muted" id="config">Проверка конфигурации…</p></div>
 <div class="panel"><h3>Общая статистика · все сессии</h3><div class="grid"><div class="stat">Всего сделок<b id="allTrades">—</b></div><div class="stat">Победы / поражения / ничьи<b id="allWL">—</b></div><div class="stat">Проходимость<b id="allRate">—</b></div><div class="stat">Общий P/L<b id="allProfit">—</b></div><div class="stat">Сессий<b id="allSessions">—</b></div></div><div style="overflow:auto;margin-top:12px"><table><thead><tr><th>Экспирация</th><th>Сделки</th><th>W/L/D</th><th>Проходимость</th><th>P/L</th></tr></thead><tbody id="durationStats"></tbody></table></div><p class="muted" id="historyStatus">Загрузка постоянной статистики…</p></div>
@@ -1585,7 +1584,7 @@ def auto_start_duration_backtest_for_target_deploy():
         print("[duration-backtest] Автозапуск полного теста для целевого деплоя.", flush=True)
         threading.Thread(
             target=run_mass_duration_backtest,
-            kwargs={"max_assets": 0, "tick_count": 15000},
+            kwargs={"max_assets": 0, "tick_count": 30000},
             daemon=True
         ).start()
     except Exception as exc:
