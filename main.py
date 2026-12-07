@@ -709,7 +709,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
             asset_results = []
             _duration_backtest_state.update({
                 "status": "running", "provider": "Deriv public tick history · Synthetic markets",
-                "strategy": "trend_momentum_precision90", "direction_filter": "BUY only + 5m confirmation",
+                "strategy": "trend_momentum_aligned_1m_5m", "direction_filter": "BUY + SELL with aligned 1m/5m confirmation",
                 "assets_total": len(symbols), "assets_done": 0, "errors": 0,
                 "asset_errors": [], "unsupported_assets": [], "completed_symbols": [],
                 "tick_count_per_asset": tick_count, "ticks_received": 0,
@@ -717,7 +717,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
                 "durations": list(stats.values()), "asset_results": [],
                 "started_at": datetime.now(timezone.utc).isoformat(),
                 "finished_at": None,
-                "message": "Загружаю расширенную историю; тестирую PRECISION 90: 1m score 5/5 + подтверждение 5m BUY."
+                "message": "Загружаю историю; тестирую двустороннюю стратегию: BUY/SELL при совпадении направлений 1m и 5m."
             })
         _save_duration_backtest_state()
         for item in symbols:
