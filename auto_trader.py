@@ -380,7 +380,7 @@ class DemoAutoTrader:
                             and row.get("eligible_for_signals") is True
                             for row in (main._duration_backtest_state.get("asset_results") or [])
                         )
-                        if direction == "BUY" and score >= MIN_SCORE and signal.get("higher_timeframe") == "BUY" and eligible_asset_expiry:
+                        if direction in ("BUY", "SELL") and score >= MIN_SCORE and signal.get("higher_timeframe") == direction and eligible_asset_expiry:
                             supported = {x["seconds"] for x in main.deriv_rise_fall_durations(SYMBOL).get("durations", [])}
                             if chosen_duration not in supported:
                                 raise RuntimeError("CRASH600 сейчас не поддерживает выбранную экспирацию.")
@@ -390,7 +390,7 @@ class DemoAutoTrader:
                             consecutive_errors = 0
                         else:
                             reason = ("актив/экспирация не прошли независимый порог 90% на минимум 100 сделках" if not eligible_asset_expiry else
-                                      ("разрешён только BUY/CALL" if direction != "BUY" else
+                                      ("нет совпадения направления 1m/5m" if signal.get("higher_timeframe") != direction else
                                        ("нет подтверждения 5m BUY" if not signal.get("higher_timeframe") else
                                         f"score ниже порога {MIN_SCORE}")))
                             with self.lock:
@@ -434,8 +434,8 @@ class DemoAutoTrader:
 
     def _execute_demo_trade(self, signal, candle_time, symbol=SYMBOL, direction="BUY"): 
         direction = str(direction or signal.get("signal", "BUY")).upper()
-        if direction != "BUY":
-            raise ValueError("В этом модуле разрешены только BUY/CALL.")
+        if direction not in ("BUY", "SELL"):
+            raise ValueError("Допустимые направления: BUY/CALL или SELL/PUT.")
         contract_type = "CALL" if direction == "BUY" else "PUT"
         with self.lock:
             if not self.state["armed"] or self.stop_event.is_set():
