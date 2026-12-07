@@ -677,7 +677,7 @@ def run_mass_duration_backtest(max_assets=0, tick_count=30000, selected_symbols=
         }
         previous = _duration_backtest_state
         can_resume = (
-            previous.get("status") in ("interrupted", "running", "starting")
+            previous.get("status") == "interrupted"
             and int(previous.get("tick_count_per_asset") or 0) == int(tick_count)
             and list(previous.get("requested_durations") or []) == list(duration_presets)
             and list(previous.get("selected_symbols") or []) == list(selected_symbols or [])
