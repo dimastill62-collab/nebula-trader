@@ -32,7 +32,7 @@ STAKE = 1.0
 MAX_TRADES_PER_SESSION = 5
 MAX_SESSION_LOSS = 3.0
 MIN_SCORE = 5
-PRECISION_MODE = "precision90"
+PRECISION_MODE = "aligned_1m_5m"
 SCAN_INTERVAL_SECONDS = 5
 MAX_SCAN_SYMBOLS = 15
 
@@ -385,8 +385,8 @@ class DemoAutoTrader:
                             if chosen_duration not in supported:
                                 raise RuntimeError("CRASH600 сейчас не поддерживает выбранную экспирацию.")
                             with self.lock:
-                                self.state["message"] = f"CRASH600 BUY {score}/5 + 5m BUY {signal.get('higher_score', 0)}/5 · PRECISION 90 · проверяю DEMO-контракт…"
-                            self._execute_demo_trade(signal, candle_time, SYMBOL, "BUY")
+                                self.state["message"] = f"CRASH600 {direction} {score}/5 + 5m {direction} {signal.get('higher_score', 0)}/5 · проверяю DEMO-контракт…"
+                            self._execute_demo_trade(signal, candle_time, SYMBOL, direction)
                             consecutive_errors = 0
                         else:
                             reason = ("актив/экспирация не прошли независимый порог 90% на минимум 100 сделках" if not eligible_asset_expiry else
